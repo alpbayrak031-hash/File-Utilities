@@ -1,64 +1,70 @@
 // Draws the app icon (1024×1024 PNG). Usage: swift make_icon.swift out.png
+//
+// A white toolbox on warm orange: a Dock is mostly blue and grey, so the colour and the
+// chunky silhouette make the app easy to pick out at a glance.
 import AppKit
 
 let size: CGFloat = 1024
+let u: CGFloat = 1            // coordinates below are already in 1024-point space
 let image = NSImage(size: NSSize(width: size, height: size))
 image.lockFocus()
 let ctx = NSGraphicsContext.current!.cgContext
+ctx.setShouldAntialias(true)
 
-// Squircle background with a blue→indigo gradient
-let inset: CGFloat = 100
-let rect = CGRect(x: inset, y: inset, width: size - inset * 2, height: size - inset * 2)
-let path = NSBezierPath(roundedRect: rect, xRadius: 185, yRadius: 185)
+let inset = size * 0.085
+let plate = CGRect(x: inset, y: inset, width: size - inset * 2, height: size - inset * 2)
+let top = NSColor(calibratedRed: 1.0, green: 0.72, blue: 0.18, alpha: 1)
+let bottom = NSColor(calibratedRed: 0.96, green: 0.38, blue: 0.06, alpha: 1)
+
+// Rounded plate with the drop shadow macOS icons carry
+let plateShape = NSBezierPath(roundedRect: plate, xRadius: plate.width * 0.225, yRadius: plate.width * 0.225)
 ctx.saveGState()
 let shadow = NSShadow()
-shadow.shadowColor = NSColor.black.withAlphaComponent(0.3)
-shadow.shadowBlurRadius = 28
-shadow.shadowOffset = NSSize(width: 0, height: -12)
+shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
+shadow.shadowBlurRadius = size * 0.03
+shadow.shadowOffset = NSSize(width: 0, height: -size * 0.012)
 shadow.set()
-NSColor(calibratedRed: 0.2, green: 0.35, blue: 0.95, alpha: 1).setFill()
-path.fill()
+top.setFill()
+plateShape.fill()
 ctx.restoreGState()
-path.addClip()
-NSGradient(colors: [
-    NSColor(calibratedRed: 0.25, green: 0.62, blue: 1.0, alpha: 1),
-    NSColor(calibratedRed: 0.36, green: 0.27, blue: 0.93, alpha: 1),
-])!.draw(in: rect, angle: -60)
+plateShape.addClip()
+NSGradient(colors: [top, bottom])!.draw(in: plate, angle: -90)
+NSGradient(colors: [NSColor.white.withAlphaComponent(0.28), NSColor.white.withAlphaComponent(0)])!
+    .draw(in: CGRect(x: plate.minX, y: plate.midY, width: plate.width, height: plate.height / 2), angle: -90)
 
-// Stacked "files" with symbols
-func card(_ r: CGRect, _ symbol: String, _ tint: NSColor, rotation: CGFloat) {
-    ctx.saveGState()
-    ctx.translateBy(x: r.midX, y: r.midY)
-    ctx.rotate(by: rotation * .pi / 180)
-    let local = CGRect(x: -r.width / 2, y: -r.height / 2, width: r.width, height: r.height)
-    let s = NSShadow()
-    s.shadowColor = NSColor.black.withAlphaComponent(0.25)
-    s.shadowBlurRadius = 18
-    s.shadowOffset = NSSize(width: 0, height: -8)
-    s.set()
-    NSColor.white.setFill()
-    NSBezierPath(roundedRect: local, xRadius: 40, yRadius: 40).fill()
-    NSShadow().set()
-    let config = NSImage.SymbolConfiguration(pointSize: r.width * 0.42, weight: .semibold)
-        .applying(.init(paletteColors: [tint]))
-    if let sym = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(config) {
-        let sz = sym.size
-        sym.draw(in: CGRect(x: -sz.width / 2, y: -sz.height / 2, width: sz.width, height: sz.height))
-    }
-    ctx.restoreGState()
-}
-card(CGRect(x: 250, y: 330, width: 300, height: 380), "doc.richtext.fill", NSColor.systemRed, rotation: 12)
-card(CGRect(x: 474, y: 330, width: 300, height: 380), "film.fill", NSColor.systemPurple, rotation: -12)
-card(CGRect(x: 362, y: 270, width: 300, height: 380), "photo.fill", NSColor.systemBlue, rotation: 0)
+// Handle
+let handle = NSBezierPath()
+handle.lineWidth = 46 * u
+handle.lineCapStyle = .round
+handle.lineJoinStyle = .round
+handle.move(to: CGPoint(x: 390 * u, y: 700 * u))
+handle.line(to: CGPoint(x: 390 * u, y: 760 * u))
+handle.line(to: CGPoint(x: 634 * u, y: 760 * u))
+handle.line(to: CGPoint(x: 634 * u, y: 700 * u))
+NSColor.white.setStroke()
+handle.stroke()
 
-// Down-arrow badge (compression)
-let badge = CGRect(x: 610, y: 190, width: 210, height: 210)
-NSColor(calibratedRed: 0.18, green: 0.8, blue: 0.45, alpha: 1).setFill()
-NSBezierPath(ovalIn: badge).fill()
-let arrowConfig = NSImage.SymbolConfiguration(pointSize: 110, weight: .bold).applying(.init(paletteColors: [.white]))
-if let arrow = NSImage(systemSymbolName: "arrow.down.right.and.arrow.up.left", accessibilityDescription: nil)?.withSymbolConfiguration(arrowConfig) {
-    arrow.draw(in: CGRect(x: badge.midX - arrow.size.width / 2, y: badge.midY - arrow.size.height / 2, width: arrow.size.width, height: arrow.size.height))
-}
+// Box
+NSColor.white.setFill()
+NSBezierPath(roundedRect: CGRect(x: 250 * u, y: 330 * u, width: 524 * u, height: 350 * u),
+             xRadius: 48 * u, yRadius: 48 * u).fill()
+
+// Lid seam, so the box reads as a box rather than a card
+let seam = NSBezierPath()
+seam.lineWidth = 14 * u
+seam.lineCapStyle = .round
+seam.move(to: CGPoint(x: 286 * u, y: 560 * u))
+seam.line(to: CGPoint(x: 440 * u, y: 560 * u))
+seam.move(to: CGPoint(x: 584 * u, y: 560 * u))
+seam.line(to: CGPoint(x: 738 * u, y: 560 * u))
+NSColor(calibratedRed: 0.99, green: 0.55, blue: 0.10, alpha: 0.55).setStroke()
+seam.stroke()
+
+// Latch
+NSColor(calibratedRed: 0.96, green: 0.38, blue: 0.06, alpha: 1).setFill()
+NSBezierPath(roundedRect: CGRect(x: 462 * u, y: 452 * u, width: 100 * u, height: 106 * u),
+             xRadius: 22 * u, yRadius: 22 * u).fill()
+
 image.unlockFocus()
 
 let rep = NSBitmapImageRep(data: image.tiffRepresentation!)!

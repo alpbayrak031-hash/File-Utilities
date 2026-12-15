@@ -34,7 +34,7 @@ No accounts, no uploads, no subscriptions — everything runs on your Mac.
 
 | Tool | What it's for |
 |---|---|
-| **PDF Editor** | **Rewrite the text that's already in the document** — click a line and type over it, matching its font, size, colour and background. Plus your own text, sticky notes, rectangles, ellipses, lines, arrows and freehand pen strokes, and highlight/underline/strikethrough on existing text. Grouped toolbar with per-tool options, a properties inspector, find-in-document, page navigation and zoom, undo/redo. Save in place, save a copy, or export a flattened copy whose markup can't be edited. |
+| **PDF Editor** | **Rewrite the text that's already in the document** — click a line and type over it, matching its font, size, colour and background. Plus your own text, sticky notes, rectangles, ellipses, lines, arrows and freehand pen strokes, and highlight/underline/strikethrough on existing text. Text is typed **directly on the page** in a live box, never in a dialog. Items can be resized by dragging their handles, nudged with arrow keys, and right-clicked for edit/duplicate/delete; single-key shortcuts switch tools (V, T, E, R, O, L, A, P, H, X). Grouped toolbar with per-tool options, a properties inspector, find-in-document, page navigation and zoom, undo/redo. Save in place, save a copy, or export a flattened copy whose markup can't be edited. |
 | **Merge & Split** | Combine PDFs and images into one document, drag pages to reorder, rotate, duplicate, delete, extract a selection or split into parts. |
 | **PDF Convert & OCR** | Images → PDF, PDF → images at any DPI, and OCR that makes scanned PDFs searchable. Text recognition runs on-device. |
 | **Password** | Lock a PDF with a password, or remove one you already know. |

@@ -46,9 +46,6 @@ struct PDFEditorView: View {
             model.open(url)
             return true
         } isTargeted: { targeted = $0 }
-        .sheet(item: $model.textEdit) { request in
-            TextEditSheet(request: request) { model.commitText(request, text: $0) }
-        }
         .alert("Something went wrong", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
             Button("OK") { model.errorMessage = nil }
         } message: {
@@ -135,7 +132,7 @@ struct PDFEditorView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(tool.title)
+        .help("\(tool.title)  (\(tool.key.uppercased()))")
     }
 
     @ViewBuilder
@@ -282,41 +279,11 @@ struct AnnotationInspector: View {
                     }
                     Button("Duplicate") { model.duplicateSelected() }
                     Button("Delete", role: .destructive) { model.deleteSelected() }
-                    Caption("Drag with the Select tool to move. ⌫ deletes, ⌘Z undoes.")
+                    Caption("Drag a handle to resize, arrow keys nudge it, ⌫ deletes, ⌘Z undoes. Right-click an item for the same options.")
                 }
             }
             .formStyle(.grouped)
         }
-    }
-}
-
-struct TextEditSheet: View {
-    let request: TextEditRequest
-    let commit: (String) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var text = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(request.isNote ? "Sticky note" : (request.annotation == nil ? "Add text" : "Edit text")).font(.headline)
-            TextEditor(text: $text)
-                .font(.body)
-                .frame(width: 420, height: 160)
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(request.annotation == nil ? "Add" : "Save") {
-                    commit(text)
-                    dismiss()
-                }
-                .keyboardShortcut(.return, modifiers: .command)
-                .buttonStyle(.borderedProminent)
-            }
-            Caption("⌘↩ to confirm")
-        }
-        .padding(20)
-        .onAppear { text = request.text }
     }
 }
 

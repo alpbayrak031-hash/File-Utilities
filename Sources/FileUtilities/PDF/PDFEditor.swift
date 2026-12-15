@@ -45,13 +45,36 @@ enum AnnotationTool: String, CaseIterable, Identifiable {
 
     var isTextMarkup: Bool { [.highlight, .underline, .strikeout].contains(self) }
 
+    /// The single key that picks this tool.
+    var key: String {
+        switch self {
+        case .select: "v"
+        case .editText: "e"
+        case .text: "t"
+        case .note: "n"
+        case .rectangle: "r"
+        case .ellipse: "o"
+        case .line: "l"
+        case .arrow: "a"
+        case .pen: "p"
+        case .highlight: "h"
+        case .underline: "u"
+        case .strikeout: "s"
+        case .eraser: "x"
+        }
+    }
+
+    static func shortcut(_ key: String) -> AnnotationTool? {
+        allCases.first { $0.key == key }
+    }
+
     /// A one-line hint shown under the toolbar while the tool is active.
     var hint: String {
         switch self {
-        case .select: "Click an item to select it, drag to move it, double-click text to edit."
-        case .editText: "Click a line of the document's own text to rewrite it."
-        case .text: "Click where the text should start."
-        case .note: "Click to drop a note."
+        case .select: "Drag to move, drag a handle to resize, arrow keys nudge. Double-click text to edit it."
+        case .editText: "Click a line of the document's own text and type over it."
+        case .text: "Click anywhere on the page and start typing."
+        case .note: "Click to drop a note, then type into it."
         case .rectangle, .ellipse: "Drag to draw. Hold ⇧ to keep it square."
         case .line, .arrow: "Drag from start to end. Hold ⇧ for straight angles."
         case .pen: "Draw freehand."
@@ -60,15 +83,6 @@ enum AnnotationTool: String, CaseIterable, Identifiable {
         }
     }
     var isDrawing: Bool { [.rectangle, .ellipse, .line, .arrow, .pen].contains(self) }
-}
-
-struct TextEditRequest: Identifiable {
-    let id = UUID()
-    var annotation: PDFAnnotation?
-    var page: PDFPage
-    var point: CGPoint
-    var isNote: Bool
-    var text: String
 }
 
 @MainActor
@@ -85,7 +99,8 @@ final class PDFEditorModel: ObservableObject {
     @Published var fontName = "Helvetica"
     @Published var showThumbnails = true
     @Published var isDirty = false
-    @Published var textEdit: TextEditRequest?
+    /// True while a text box on the page is being typed into.
+    @Published var isEditingText = false
     @Published var errorMessage: String?
     /// White-out boxes that sit under replacement text, so the two move and vanish together.
     var coverForText: [ObjectIdentifier: PDFAnnotation] = [:]
@@ -213,36 +228,49 @@ final class PDFEditorModel: ObservableObject {
 
     // MARK: Text
 
-    func commitText(_ request: TextEditRequest, text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let annotation = request.annotation {
-            annotation.contents = text
-            if annotation.type == "FreeText" { fit(annotation) }
-            changed(annotation.page)
-            return
-        }
-        guard !trimmed.isEmpty else { return }
+    /// Changes an annotation's words, undoably, and resizes a text box to fit.
+    func setText(_ annotation: PDFAnnotation, to text: String) {
+        let previous = annotation.contents ?? ""
+        guard previous != text else { return }
+        annotation.contents = text
+        if annotation.type == "FreeText" { fit(annotation) }
+        changed(annotation.page)
+        undo?.registerUndo(withTarget: self) { $0.setText(annotation, to: previous) }
+        undo?.setActionName("Edit Text")
+    }
+
+    /// Starts a new text box or note at a point and puts the caret in it.
+    func startNewText(at point: CGPoint, on page: PDFPage, isNote: Bool) {
         let annotation: PDFAnnotation
-        if request.isNote {
-            annotation = PDFAnnotation(bounds: CGRect(x: request.point.x, y: request.point.y - 24, width: 24, height: 24),
+        if isNote {
+            annotation = PDFAnnotation(bounds: CGRect(x: point.x, y: point.y - 24, width: 24, height: 24),
                                        forType: .text, withProperties: nil)
             annotation.iconType = .comment
             annotation.color = NSColor(highlightColor)
-            annotation.contents = text
         } else {
-            annotation = PDFAnnotation(bounds: CGRect(x: request.point.x, y: request.point.y - 20, width: 100, height: 20),
+            annotation = PDFAnnotation(bounds: CGRect(x: point.x, y: point.y - fontSize * 1.4, width: 160, height: fontSize * 1.6),
                                        forType: .freeText, withProperties: nil)
-            annotation.contents = text
             annotation.font = NSFont(name: fontName, size: fontSize) ?? .systemFont(ofSize: fontSize)
             annotation.fontColor = NSColor(strokeColor)
             annotation.color = fillEnabled ? NSColor(fillColor) : .clear
             let border = PDFBorder()
             border.lineWidth = 0
             annotation.border = border
-            fit(annotation)
         }
-        add(annotation, to: request.page, actionName: request.isNote ? "Add Note" : "Add Text")
+        annotation.contents = ""
+        add(annotation, to: page, actionName: isNote ? "Add Note" : "Add Text")
         select(annotation)
+        pdfView?.beginEditing(annotation, isNew: true)
+    }
+
+    /// Keeps a text box's font in proportion when the box itself is resized.
+    func fitFontToBox(_ annotation: PDFAnnotation) {
+        guard annotation.type == "FreeText", let font = annotation.font else { return }
+        let lines = max(1, (annotation.contents ?? "").split(separator: "\n").count)
+        let target = max(6, min(96, annotation.bounds.height / CGFloat(lines) * 0.75))
+        if abs(target - font.pointSize) > 0.5 {
+            annotation.font = NSFont(descriptor: font.fontDescriptor, size: target)
+        }
     }
 
     /// Resizes a text box to its contents, keeping the top-left corner fixed.
@@ -326,7 +354,7 @@ final class PDFEditorModel: ObservableObject {
         undo?.endUndoGrouping()
         coverForText[ObjectIdentifier(replacement)] = cover
         select(replacement)
-        textEdit = TextEditRequest(annotation: replacement, page: page, point: bounds.origin, isNote: false, text: text)
+        pdfView?.beginEditing(replacement, selectAll: true)
     }
 
     /// Samples the page just outside a line of text to find the colour behind it.
@@ -449,14 +477,35 @@ final class PDFEditorModel: ObservableObject {
     }
 
     func editSelectedText() {
-        guard let a = selected, let page = a.page, a.type == "FreeText" || a.type == "Text" else { return }
-        textEdit = TextEditRequest(annotation: a, page: page, point: a.bounds.origin, isNote: a.type == "Text", text: a.contents ?? "")
+        guard let a = selected, a.page != nil, a.type == "FreeText" || a.type == "Text" else { return }
+        pdfView?.beginEditing(a)
     }
 }
 
 // MARK: - PDF view with drawing tools
 
-final class AnnotatingPDFView: PDFView {
+/// A text box the person types into directly on the page.
+final class InlineTextView: NSTextView {
+    weak var host: AnnotatingPDFView?
+
+    override func cancelOperation(_ sender: Any?) { host?.finishEditing(keepChanges: false) }
+
+    override func keyDown(with event: NSEvent) {
+        // ⌘↩ or ⎋ end the edit; plain ↩ adds a line, as in any text box.
+        if event.keyCode == 36, event.modifierFlags.contains(.command) {
+            host?.finishEditing(keepChanges: true)
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func resignFirstResponder() -> Bool {
+        host?.finishEditing(keepChanges: true)
+        return super.resignFirstResponder()
+    }
+}
+
+final class AnnotatingPDFView: PDFView, NSTextViewDelegate {
     weak var model: PDFEditorModel?
     private let overlay = OverlayView()
     private var observers: [NSObjectProtocol] = []
@@ -466,6 +515,34 @@ final class AnnotatingPDFView: PDFView {
     private var dragStart = CGPoint.zero
     private var dragCurrent = CGPoint.zero
     private var inkPoints: [CGPoint] = []
+    /// Which grab handle a drag started on, if any.
+    private enum Handle: CaseIterable {
+        case topLeft, top, topRight, right, bottomRight, bottom, bottomLeft, left
+        /// Where the handle sits inside the item, 0…1 in each direction.
+        var anchor: CGPoint {
+            switch self {
+            case .topLeft: CGPoint(x: 0, y: 1)
+            case .top: CGPoint(x: 0.5, y: 1)
+            case .topRight: CGPoint(x: 1, y: 1)
+            case .right: CGPoint(x: 1, y: 0.5)
+            case .bottomRight: CGPoint(x: 1, y: 0)
+            case .bottom: CGPoint(x: 0.5, y: 0)
+            case .bottomLeft: CGPoint(x: 0, y: 0)
+            case .left: CGPoint(x: 0, y: 0.5)
+            }
+        }
+        var cursor: NSCursor {
+            switch self {
+            case .left, .right: .resizeLeftRight
+            case .top, .bottom: .resizeUpDown
+            default: .crosshair
+            }
+        }
+    }
+
+    private var resizing: (annotation: PDFAnnotation, handle: Handle, original: CGRect)?
+    private var editor: InlineTextView?
+    private var editing: (annotation: PDFAnnotation, page: PDFPage, previousText: String, isNew: Bool)?
     private var moving: PDFAnnotation?
     private var moveOrigin = CGRect.zero
     private var moveStart = CGPoint.zero
@@ -500,7 +577,106 @@ final class AnnotatingPDFView: PDFView {
         }
     }
 
-    func refreshOverlay() { overlay.needsDisplay = true }
+    func refreshOverlay() {
+        overlay.needsDisplay = true
+        positionEditor()
+    }
+
+    // MARK: Typing on the page
+
+    /// Puts a live text box over an annotation so it can be typed into in place.
+    func beginEditing(_ annotation: PDFAnnotation, isNew: Bool = false, selectAll: Bool = false) {
+        guard let page = annotation.page, let model else { return }
+        finishEditing(keepChanges: true)
+
+        let view = InlineTextView(frame: .zero)
+        view.host = self
+        view.delegate = self
+        view.isRichText = false
+        view.allowsUndo = true
+        view.drawsBackground = true
+        view.backgroundColor = NSColor.textBackgroundColor.withAlphaComponent(0.96)
+        view.textContainerInset = NSSize(width: 2, height: 2)
+        view.string = annotation.contents ?? ""
+        view.font = annotation.font ?? NSFont.systemFont(ofSize: CGFloat(model.fontSize))
+        view.textColor = annotation.fontColor ?? NSColor(model.strokeColor)
+        view.wantsLayer = true
+        view.layer?.borderColor = NSColor.controlAccentColor.cgColor
+        view.layer?.borderWidth = 1.5
+        view.layer?.cornerRadius = 3
+
+        // Hide the stored annotation while its live copy is on screen.
+        annotation.shouldDisplay = false
+        model.changed(page)
+
+        addSubview(view)
+        editor = view
+        editing = (annotation, page, annotation.contents ?? "", isNew)
+        positionEditor()
+        window?.makeFirstResponder(view)
+        if selectAll {
+            view.setSelectedRange(NSRange(location: 0, length: view.string.count))
+        } else {
+            view.setSelectedRange(NSRange(location: view.string.count, length: 0))
+        }
+        model.isEditingText = true
+    }
+
+    /// Writes the typed text back to the annotation, or throws the edit away.
+    func finishEditing(keepChanges: Bool) {
+        guard let editor, let editing, let model else { return }
+        self.editor = nil
+        self.editing = nil
+        let text = editor.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        editor.removeFromSuperview()
+        editing.annotation.shouldDisplay = true
+
+        if keepChanges, text != editing.previousText || editing.isNew {
+            if text.isEmpty, editing.isNew {
+                model.remove(editing.annotation, from: editing.page)   // nothing typed: don't leave an empty box
+            } else if text.isEmpty {
+                model.setText(editing.annotation, to: editing.previousText)
+            } else {
+                model.setText(editing.annotation, to: text)
+            }
+        } else if !keepChanges {
+            if editing.isNew {
+                model.remove(editing.annotation, from: editing.page)
+            } else {
+                model.setText(editing.annotation, to: editing.previousText)
+            }
+        }
+        model.isEditingText = false
+        model.changed(editing.page)
+        window?.makeFirstResponder(self)
+    }
+
+    var isEditingText: Bool { editor != nil }
+
+    /// Keeps the live box over its annotation while the page scrolls or zooms.
+    private func positionEditor() {
+        guard let editor, let editing else { return }
+        let rect = convert(editing.annotation.bounds, from: editing.page)
+        let fitted = fittedSize(for: editor)
+        editor.frame = CGRect(x: rect.minX, y: rect.maxY - fitted.height, width: fitted.width, height: fitted.height)
+        if let font = editing.annotation.font {
+            // Match the zoom so what's typed is the size it will be on the page.
+            editor.font = NSFont(descriptor: font.fontDescriptor, size: font.pointSize * scaleFactor)
+        }
+    }
+
+    func textDidChange(_ notification: Notification) {
+        positionEditor()
+    }
+
+    private func fittedSize(for view: InlineTextView) -> CGSize {
+        let font = view.font ?? NSFont.systemFont(ofSize: 14)
+        let text = view.string.isEmpty ? " " : view.string
+        let size = NSAttributedString(string: text, attributes: [.font: font])
+            .boundingRect(with: CGSize(width: 900, height: 4000), options: [.usesLineFragmentOrigin, .usesFontLeading]).size
+        return CGSize(width: max(60, ceil(size.width) + 16), height: max(font.pointSize + 10, ceil(size.height) + 10))
+    }
+
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -512,15 +688,54 @@ final class AnnotatingPDFView: PDFView {
         return (page, convert(viewPoint, to: page))
     }
 
+    /// Size of a grab handle in page units, so it stays a constant size on screen.
+    private var handleSize: CGFloat { 8 / max(scaleFactor, 0.1) }
+
+    private func handlePoint(_ handle: Handle, _ bounds: CGRect) -> CGPoint {
+        CGPoint(x: bounds.minX + bounds.width * handle.anchor.x, y: bounds.minY + bounds.height * handle.anchor.y)
+    }
+
+    private func handle(at point: CGPoint, of annotation: PDFAnnotation) -> Handle? {
+        let reach = handleSize
+        return Handle.allCases.first { handle in
+            let centre = handlePoint(handle, annotation.bounds)
+            return abs(centre.x - point.x) <= reach && abs(centre.y - point.y) <= reach
+        }
+    }
+
+    /// Resizing a line means moving one of its ends.
+    private func resized(_ bounds: CGRect, handle: Handle, to point: CGPoint) -> CGRect {
+        var rect = bounds
+        switch handle {
+        case .topLeft, .left, .bottomLeft: rect.size.width += rect.minX - point.x; rect.origin.x = point.x
+        case .topRight, .right, .bottomRight: rect.size.width = point.x - rect.minX
+        default: break
+        }
+        switch handle {
+        case .bottomLeft, .bottom, .bottomRight: rect.size.height += rect.minY - point.y; rect.origin.y = point.y
+        case .topLeft, .top, .topRight: rect.size.height = point.y - rect.minY
+        default: break
+        }
+        return CGRect(x: rect.width < 0 ? rect.maxX : rect.minX, y: rect.height < 0 ? rect.maxY : rect.minY,
+                      width: max(8, abs(rect.width)), height: max(8, abs(rect.height)))
+    }
+
     private func hitAnnotation(_ page: PDFPage, _ point: CGPoint) -> PDFAnnotation? {
         page.annotations.reversed().first { $0.type != "Widget" && $0.type != "Popup" && $0.bounds.insetBy(dx: -3, dy: -3).contains(point) }
     }
 
     override func mouseDown(with event: NSEvent) {
+        if isEditingText { finishEditing(keepChanges: true) }
         window?.makeFirstResponder(self)
         guard let model, document != nil, let (page, point) = pageAndPoint(event) else { return super.mouseDown(with: event) }
         switch model.tool {
         case .select:
+            // A handle on the selected item takes priority over whatever is underneath it.
+            if let selected = model.selected, selected.page === page, let grabbed = handle(at: point, of: selected) {
+                resizing = (selected, grabbed, selected.bounds)
+                dragPage = page
+                return
+            }
             if let annotation = hitAnnotation(page, point) {
                 model.select(annotation)
                 if event.clickCount == 2 { model.editSelectedText(); return }
@@ -549,7 +764,7 @@ final class AnnotatingPDFView: PDFView {
                 model.select(annotation)
                 model.editSelectedText()
             } else {
-                model.textEdit = TextEditRequest(annotation: nil, page: page, point: point, isNote: model.tool == .note, text: "")
+                model.startNewText(at: point, on: page, isNote: model.tool == .note)
             }
         case .rectangle, .ellipse, .line, .arrow, .pen:
             dragPage = page
@@ -563,6 +778,14 @@ final class AnnotatingPDFView: PDFView {
     override func mouseDragged(with event: NSEvent) {
         guard let model else { return super.mouseDragged(with: event) }
         if model.tool == .select {
+            if let resizing, let page = dragPage {
+                let point = convert(convert(event.locationInWindow, from: nil), to: page)
+                resizing.annotation.bounds = resized(resizing.original, handle: resizing.handle, to: point)
+                if resizing.annotation.type == "FreeText" { model.fitFontToBox(resizing.annotation) }
+                annotationsChanged(on: page)
+                refreshOverlay()
+                return
+            }
             guard let annotation = moving, let page = dragPage else { return super.mouseDragged(with: event) }
             let point = convert(convert(event.locationInWindow, from: nil), to: page)
             annotation.bounds = moveOrigin.offsetBy(dx: point.x - moveStart.x, dy: point.y - moveStart.y)
@@ -582,6 +805,14 @@ final class AnnotatingPDFView: PDFView {
         guard let model else { return super.mouseUp(with: event) }
         switch model.tool {
         case .select:
+            if let resizing {
+                if resizing.annotation.bounds != resizing.original {
+                    model.setBounds(resizing.annotation, to: resizing.annotation.bounds, from: resizing.original)
+                }
+                self.resizing = nil
+                dragPage = nil
+                return
+            }
             if let annotation = moving {
                 if annotation.bounds != moveOrigin { model.setBounds(annotation, to: annotation.bounds, from: moveOrigin) }
                 moving = nil
@@ -606,14 +837,59 @@ final class AnnotatingPDFView: PDFView {
 
     override func keyDown(with event: NSEvent) {
         guard let model else { return super.keyDown(with: event) }
-        if event.keyCode == 51 || event.keyCode == 117, model.selected != nil {
+        let step: CGFloat = event.modifierFlags.contains(.shift) ? 10 : 1
+
+        switch event.keyCode {
+        case 51, 117 where model.selected != nil:        // delete / forward delete
             model.deleteSelected()
-        } else if event.keyCode == 53 {
+            return
+        case 53:                                          // escape
             model.select(nil)
-        } else {
-            super.keyDown(with: event)
+            return
+        case 123, 124, 125, 126 where model.selected != nil:   // arrow keys nudge the selection
+            guard let annotation = model.selected else { break }
+            let offsets: [UInt16: CGPoint] = [123: CGPoint(x: -step, y: 0), 124: CGPoint(x: step, y: 0),
+                                              125: CGPoint(x: 0, y: -step), 126: CGPoint(x: 0, y: step)]
+            guard let offset = offsets[event.keyCode] else { break }
+            let old = annotation.bounds
+            model.setBounds(annotation, to: old.offsetBy(dx: offset.x, dy: offset.y), from: old)
+            return
+        case 36 where model.selected?.type == "FreeText":      // return edits the selected text
+            model.editSelectedText()
+            return
+        default:
+            break
         }
+
+        // Single letters pick a tool, the way other editors do.
+        if event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+           let letter = event.charactersIgnoringModifiers?.lowercased(),
+           let tool = AnnotationTool.shortcut(letter) {
+            model.tool = tool
+            window?.invalidateCursorRects(for: self)
+            return
+        }
+        super.keyDown(with: event)
     }
+
+    override func rightMouseDown(with event: NSEvent) {
+        guard let model, let (page, point) = pageAndPoint(event), let annotation = hitAnnotation(page, point) else {
+            return super.rightMouseDown(with: event)
+        }
+        model.select(annotation)
+        let menu = NSMenu()
+        if annotation.type == "FreeText" || annotation.type == "Text" {
+            menu.addItem(withTitle: "Edit Text", action: #selector(menuEditText), keyEquivalent: "").target = self
+        }
+        menu.addItem(withTitle: "Duplicate", action: #selector(menuDuplicate), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Delete", action: #selector(menuDelete), keyEquivalent: "").target = self
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
+
+    @objc private func menuEditText() { model?.editSelectedText() }
+    @objc private func menuDuplicate() { model?.duplicateSelected() }
+    @objc private func menuDelete() { model?.deleteSelected() }
 
     override func resetCursorRects() {
         super.resetCursorRects()
@@ -720,13 +996,25 @@ final class AnnotatingPDFView: PDFView {
         func toOverlay(_ rect: CGRect, _ page: PDFPage) -> CGRect { view.convert(convert(rect, from: page), from: self) }
         func toOverlay(_ point: CGPoint, _ page: PDFPage) -> CGPoint { view.convert(convert(point, from: page), from: self) }
 
-        if let annotation = model.selected, let page = annotation.page, page.document === document {
+        if let annotation = model.selected, let page = annotation.page, page.document === document, !isEditingText {
             let rect = toOverlay(annotation.bounds, page).insetBy(dx: -3, dy: -3)
             let path = NSBezierPath(rect: rect)
             path.lineWidth = 1.5
             path.setLineDash([5, 3], count: 2, phase: 0)
             NSColor.controlAccentColor.setStroke()
             path.stroke()
+
+            // Grab handles, so the item can be resized by dragging a corner or an edge.
+            for handle in Handle.allCases {
+                let centre = toOverlay(handlePoint(handle, annotation.bounds), page)
+                let box = CGRect(x: centre.x - 4, y: centre.y - 4, width: 8, height: 8)
+                NSColor.white.setFill()
+                NSColor.controlAccentColor.setStroke()
+                let knob = NSBezierPath(ovalIn: box)
+                knob.fill()
+                knob.lineWidth = 1.5
+                knob.stroke()
+            }
         }
 
         guard let page = dragPage, model.tool.isDrawing else { return }

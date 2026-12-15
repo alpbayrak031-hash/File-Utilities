@@ -239,8 +239,12 @@ struct AnnotationInspector: View {
             Form {
                 Section(Self.name(for: a.type)) {
                     if isText || isNote {
-                        Text(a.contents ?? "").lineLimit(5).font(.callout).foregroundStyle(.secondary)
-                        Button("Edit Text…") { model.editSelectedText() }
+                        if let words = a.contents, !words.isEmpty {
+                            Text(words).lineLimit(5).font(.callout).foregroundStyle(.secondary)
+                        }
+                        Button(model.isEditingText ? "Finish Editing" : "Edit Text…") {
+                            if model.isEditingText { model.pdfView?.finishEditing(keepChanges: true) } else { model.editSelectedText() }
+                        }
                         if isText, model.cover(of: a) != nil {
                             Caption("This replaces text that was already in the document — the original is hidden behind it.")
                         }

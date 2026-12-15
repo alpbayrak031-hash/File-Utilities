@@ -41,7 +41,13 @@ No accounts, no uploads, no subscriptions — everything runs on your Mac.
 | **Compress PDF** | In the **Compress** tool: re-compresses the photos inside a PDF and scales them to 110–200 dpi, typically cutting an image-heavy PDF to a quarter of its size. Text and vector graphics stay sharp and selectable, comments and form fields stay editable, and page rotation is preserved. Skipped files say why (no photos inside, already compressed…), and a **Re-encode pages** option can force stubborn PDFs to shrink by redrawing their pages as images. |
 
 <div align="center">
-<img src="docs/pdf-editor.png" width="420" alt="PDF editor"> <img src="docs/resize.png" width="420" alt="Resize and rotate">
+
+**Typing straight onto the page — no dialogs**
+
+<img src="docs/pdf-editor.png" width="820" alt="The PDF editor with a text box open on the page">
+
+<img src="docs/edit-text.png" width="410" alt="Rewriting the document's own text"> <img src="docs/photo-tools.png" width="410" alt="Photo tools">
+
 </div>
 
 ---

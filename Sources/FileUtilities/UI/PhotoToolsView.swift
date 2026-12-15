@@ -22,7 +22,9 @@ struct PhotoToolsView: View {
                     case .scan: scanOptions
                     case .upscale: upscaleOptions
                     }
-                    OutputSection(model: app.photos, suffix: $app.photoOptions.suffix)
+                    OutputSection(model: app.photos, suffix: Binding(
+                        get: { app.photoOptions.suffix.isEmpty ? app.photoOptions.mode.suffix : app.photoOptions.suffix },
+                        set: { app.photoOptions.suffix = $0 == app.photoOptions.mode.suffix ? "" : $0 }))
                 }
                 .formStyle(.grouped)
                 RunBar(model: app.photos, label: buttonLabel, disabled: app.photoOptions.mode == .background && !PhotoTools.canRemoveBackground) {
@@ -146,6 +148,8 @@ struct PDFPasswordView: View {
         app.passwordOptions.mode == .protect && !confirmation.isEmpty && confirmation != app.passwordOptions.password
     }
 
+    private var defaultSuffix: String { app.passwordOptions.mode == .protect ? "-protected" : "-unlocked" }
+
     private var ready: Bool {
         guard !app.passwordOptions.password.isEmpty else { return false }
         return app.passwordOptions.mode == .unlock || confirmation == app.passwordOptions.password
@@ -178,7 +182,9 @@ struct PDFPasswordView: View {
                         Caption("This only removes a password you already know; it can't guess one.")
                     }
                 }
-                OutputSection(model: app.passwords, suffix: $app.passwordOptions.suffix)
+                OutputSection(model: app.passwords, suffix: Binding(
+                    get: { app.passwordOptions.suffix.isEmpty ? defaultSuffix : app.passwordOptions.suffix },
+                    set: { app.passwordOptions.suffix = $0 == defaultSuffix ? "" : $0 }))
             }
             .formStyle(.grouped)
             RunBar(model: app.passwords,

@@ -33,6 +33,7 @@ struct PDFEditorView: View {
                         AnnotationInspector(model: model).frame(width: 260)
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 Divider()
                 statusBar
             } else {
@@ -94,30 +95,43 @@ struct PDFEditorView: View {
                 .fixedSize()
             }
         }
+        .lineLimit(1)
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .frame(height: 52)
     }
 
     private var toolBar: some View {
-        VStack(spacing: 4) {
+        // Fixed heights throughout: in a narrow window the hint used to wrap into several lines
+        // and the taller bar pushed the rest of the editor out of sight.
+        VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 10) {
-                ForEach(Array(toolGroups.enumerated()), id: \.offset) { index, group in
-                    HStack(spacing: 2) {
-                        ForEach(group) { tool in toolButton(tool) }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(Array(toolGroups.enumerated()), id: \.offset) { index, group in
+                            HStack(spacing: 2) {
+                                ForEach(group) { tool in toolButton(tool) }
+                            }
+                            if index < toolGroups.count - 1 { Divider().frame(height: 20) }
+                        }
                     }
-                    if index < toolGroups.count - 1 { Divider().frame(height: 20) }
+                    .padding(.trailing, 4)
                 }
-                Spacer()
+                .frame(height: 30)
+                Divider().frame(height: 20)
                 properties
             }
-            HStack {
-                Text(model.tool.hint).font(.caption).foregroundStyle(.secondary)
-                Spacer()
-            }
+            .frame(height: 30)
+            Text(model.tool.hint)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(height: 14, alignment: .leading)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 7)
-        .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: 62)
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
@@ -181,8 +195,9 @@ struct PDFEditorView: View {
             Button("Done") { showFind = false; model.findText = "" }
         }
         .controlSize(.small)
+        .lineLimit(1)
         .padding(.horizontal, 16)
-        .padding(.vertical, 6)
+        .frame(height: 34)
     }
 
     private var statusBar: some View {
@@ -206,8 +221,9 @@ struct PDFEditorView: View {
         }
         .buttonStyle(.borderless)
         .controlSize(.small)
+        .lineLimit(1)
         .padding(.horizontal, 16)
-        .padding(.vertical, 6)
+        .frame(height: 30)
         .background(Color(nsColor: .windowBackgroundColor))
     }
 }

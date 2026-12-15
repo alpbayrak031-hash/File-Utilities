@@ -1072,8 +1072,19 @@ struct PDFKitEditor: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
+    /// A plain box that never asks for room of its own. Without this the PDF view reports the
+    /// document's full page size, and a large page pushes the toolbar and status bar out of the window.
+    final class Container: NSView {
+        override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+    }
+
+    /// Use whatever space SwiftUI offers rather than the document's own size.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 600, height: proposal.height ?? 400)
+    }
+
     func makeNSView(context: Context) -> NSView {
-        let container = NSView()
+        let container = Container()
         let pdfView = AnnotatingPDFView(frame: .zero)
         pdfView.model = model
         pdfView.autoScales = true
@@ -1083,11 +1094,20 @@ struct PDFKitEditor: NSViewRepresentable {
         pdfView.document = model.document
         model.pdfView = pdfView
 
+        for axis in [NSLayoutConstraint.Orientation.horizontal, .vertical] {
+            pdfView.setContentHuggingPriority(.init(1), for: axis)
+            pdfView.setContentCompressionResistancePriority(.init(1), for: axis)
+        }
+
         let thumbnails = PDFThumbnailView()
         thumbnails.pdfView = pdfView
         thumbnails.thumbnailSize = NSSize(width: 96, height: 128)
         thumbnails.backgroundColor = .windowBackgroundColor
 
+        for axis in [NSLayoutConstraint.Orientation.horizontal, .vertical] {
+            thumbnails.setContentHuggingPriority(.init(1), for: axis)
+            thumbnails.setContentCompressionResistancePriority(.init(1), for: axis)
+        }
         for view in [thumbnails, pdfView] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(view)

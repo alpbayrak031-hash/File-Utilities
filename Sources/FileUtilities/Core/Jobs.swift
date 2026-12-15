@@ -34,11 +34,38 @@ struct CompressOptions {
 }
 
 struct ConvertOptions {
+    /// What a video turns into: another video container, or just its soundtrack.
+    enum VideoTarget: Hashable {
+        case video(VideoContainer)
+        case audio(AudioFormat)
+    }
+
     var imageFormatID = "public.jpeg"
     var imageQuality = 0.9
-    var videoContainer = VideoContainer.mp4
+    var videoTarget = VideoTarget.video(.mp4)
     var videoMode = VideoConvertMode.auto
+    var audioFormat = AudioFormat.mp3
+    var audioBitrateKbps = 192
+    var audioSampleRate: Double?
+    var audioChannels: Int?
+    /// Puts the original in the Trash once a conversion has succeeded. Never a permanent delete.
+    var trashOriginals = false
     var suffix = ""
+
+    var videoContainer: VideoContainer? {
+        if case .video(let container) = videoTarget { return container }
+        return nil
+    }
+
+    var audioOptions: AudioOptions {
+        var a = AudioOptions()
+        a.format = audioFormat
+        a.bitrateKbps = audioBitrateKbps
+        a.sampleRate = audioSampleRate
+        a.channels = audioChannels
+        a.suffix = suffix
+        return a
+    }
 }
 
 struct TransformOptions {
@@ -102,6 +129,40 @@ struct AudioOptions {
     var bitrateKbps = 192
     var sampleRate: Double? = nil
     var channels: Int? = nil
+    var suffix = ""
+}
+
+struct PhotoToolOptions {
+    enum Mode: String, CaseIterable, Identifiable {
+        case background = "Remove background"
+        case scan = "Clean up scan"
+        case upscale = "Upscale & sharpen"
+        var id: Self { self }
+        var suffix: String {
+            switch self {
+            case .background: "-cutout"
+            case .scan: "-scan"
+            case .upscale: "-upscaled"
+            }
+        }
+    }
+
+    var mode = Mode.scan
+    var scan = PhotoTools.ScanSettings()
+    var upscale = PhotoTools.UpscaleSettings()
+    var suffix = ""
+}
+
+struct PasswordOptions {
+    enum Mode: String, CaseIterable, Identifiable {
+        case protect = "Add a password"
+        case unlock = "Remove the password"
+        var id: Self { self }
+    }
+
+    var mode = Mode.protect
+    var password = ""
+    var allowPrinting = true
     var suffix = ""
 }
 
@@ -198,6 +259,19 @@ enum Jobs {
 
     static func convert(_ url: URL, _ o: ConvertOptions, folder: URL?, progress: @escaping ProgressHandler) async throws -> JobResult {
         try checkNotInTrash(url, folder: folder)
+        var result = try await convertFile(url, o, folder: folder, progress: progress)
+        if o.trashOriginals, let output = result.output, output != url, output.fileSize > 0 {
+            do {
+                try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+                result.message = result.message.isEmpty ? "Original moved to Trash" : result.message + " · original moved to Trash"
+            } catch {
+                result.message = "Converted, but the original couldn't be moved to the Trash"
+            }
+        }
+        return result
+    }
+
+    private static func convertFile(_ url: URL, _ o: ConvertOptions, folder: URL?, progress: @escaping ProgressHandler) async throws -> JobResult {
         switch url.kind {
         case .image:
             guard let format = ImageFormats.format(id: o.imageFormatID), let type = format.type else {
@@ -222,8 +296,17 @@ enum Jobs {
             progress(1)
             return JobResult(output: out)
 
+        case .audio:
+            return try await audio(url, o.audioOptions, folder: folder, progress: progress)
+
         case .video:
-            let container = o.videoContainer
+            // Videos can be converted to a sound file instead of another video.
+            if case .audio(let format) = o.videoTarget {
+                var a = o.audioOptions
+                a.format = format
+                return try await audio(url, a, folder: folder, progress: progress)
+            }
+            guard let container = o.videoContainer else { throw AppError("Choose an output format") }
             let out = Output.destination(for: url, folder: folder, suffix: o.suffix, ext: container.ext)
             let native = await VideoProcessor.canReadNatively(url)
             try await cleaningUp(out) {
@@ -336,6 +419,55 @@ enum Jobs {
         let settings = AudioSettings(format: o.format, bitrateKbps: o.bitrateKbps, sampleRate: o.sampleRate, channels: o.channels)
         try await cleaningUp(out) { try await AudioProcessor.convert(url, to: out, settings: settings, progress: progress) }
         return JobResult(output: out)
+    }
+
+    // MARK: Photo tools
+
+    static func photoTool(_ url: URL, _ o: PhotoToolOptions, folder: URL?, progress: @escaping ProgressHandler) async throws -> JobResult {
+        try checkNotInTrash(url, folder: folder)
+        guard url.kind == .image else { throw AppError("This tool works on photos") }
+        var input = url
+        if !ImageProcessor.canRead(url) { input = try await ImageProcessor.decodeWithFFmpeg(url) }
+        defer { if input != url { try? FileManager.default.removeItem(at: input) } }
+
+        let source = ImageProcessor.sourceType(of: input) ?? .jpeg
+        let keep = ImageFormats.canWrite(source) ? source : .png
+        // A cut-out needs transparency, so it always lands as PNG.
+        let type: UTType = o.mode == .background ? .png : keep
+        let suffix = o.suffix.isEmpty ? o.mode.suffix : o.suffix
+        let out = Output.destination(for: url, folder: folder, suffix: suffix, ext: ImageFormats.ext(for: type, source: url))
+        let mode = o.mode, scan = o.scan, upscale = o.upscale
+        let readyInput = input
+        try await cleaningUp(out) {
+            try await Task.detached {
+                switch mode {
+                case .background: try PhotoTools.removeBackground(readyInput, to: out)
+                case .scan: try PhotoTools.cleanScan(readyInput, to: out, settings: scan, type: type)
+                case .upscale: try PhotoTools.upscale(readyInput, to: out, settings: upscale, type: type)
+                }
+            }.value
+        }
+        progress(1)
+        return JobResult(output: out)
+    }
+
+    // MARK: PDF passwords
+
+    static func password(_ url: URL, _ o: PasswordOptions, folder: URL?, progress: @escaping ProgressHandler) async throws -> JobResult {
+        try checkNotInTrash(url, folder: folder)
+        let suffix = o.suffix.isEmpty ? (o.mode == .protect ? "-protected" : "-unlocked") : o.suffix
+        let out = Output.destination(for: url, folder: folder, suffix: suffix, ext: "pdf")
+        let password = o.password, mode = o.mode, printing = o.allowPrinting
+        try await cleaningUp(out) {
+            try await Task.detached {
+                switch mode {
+                case .protect: try PDFTools.protect(url, to: out, password: password, allowPrinting: printing)
+                case .unlock: try PDFTools.unlock(url, to: out, password: password)
+                }
+            }.value
+        }
+        progress(1)
+        return JobResult(output: out, message: mode == .protect ? "Password set" : "Password removed")
     }
 
     // MARK: Metadata

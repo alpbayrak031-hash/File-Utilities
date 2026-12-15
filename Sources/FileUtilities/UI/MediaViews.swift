@@ -65,13 +65,17 @@ struct CompressView: View {
 struct ConvertView: View {
     @ObservedObject var app: AppState
 
+    private var audioFormats: [AudioFormat] {
+        AudioFormat.allCases.filter { $0.isNative || app.ffmpegAvailable }
+    }
+
     var body: some View {
         let imageFormats = ImageFormats.all()
         let selectedImage = imageFormats.first { $0.id == app.convertOptions.imageFormatID }
-        ToolLayout(title: "Convert", subtitle: "Change photo and video formats. Photos and videos can be mixed.",
+        ToolLayout(title: "Convert", subtitle: "Change the format of photos, videos and audio — mixed batches are fine.",
                    icon: Tool.convert.icon) {
-            BatchListView(model: app.convert, hint: "Drop photos and videos here",
-                          detail: "Each file is converted to the format chosen for its type.")
+            BatchListView(model: app.convert, hint: "Drop photos, videos and audio here",
+                          detail: "Each file is converted to the format chosen for its kind.")
         } side: {
             Form {
                 Section("Photos to") {
@@ -83,21 +87,66 @@ struct ConvertView: View {
                     }
                 }
                 Section("Videos to") {
-                    Picker("Format", selection: $app.convertOptions.videoContainer) {
-                        ForEach(VideoContainer.allCases) { container in
-                            Text(container.title + (container.isNative || app.ffmpegAvailable ? "" : " — needs ffmpeg"))
-                                .tag(container)
+                    Picker("Format", selection: $app.convertOptions.videoTarget) {
+                        Section("Video") {
+                            ForEach(VideoContainer.allCases) { container in
+                                Text(container.title + (container.isNative || app.ffmpegAvailable ? "" : " — needs ffmpeg"))
+                                    .tag(ConvertOptions.VideoTarget.video(container))
+                            }
+                        }
+                        Section("Sound only") {
+                            ForEach(audioFormats) { format in
+                                Text(format.title).tag(ConvertOptions.VideoTarget.audio(format))
+                            }
                         }
                     }
-                    if app.convertOptions.videoContainer.fileType != nil {
+                    if case .audio = app.convertOptions.videoTarget {
+                        Caption("The soundtrack is saved on its own; the picture is discarded.")
+                    } else if app.convertOptions.videoContainer?.fileType != nil {
                         Picker("Encoding", selection: $app.convertOptions.videoMode) {
                             ForEach(VideoConvertMode.allCases) { Text($0.rawValue).tag($0) }
                         }
                         Caption("Auto copies the video and audio streams without quality loss when the new format allows it.")
                     }
-                    if !app.ffmpegAvailable {
-                        FFmpegNotice(text: "MKV, WebM, AVI, WMV and other formats (as input or output) need ffmpeg — see Settings.")
+                }
+                Section("Audio to") {
+                    Picker("Format", selection: $app.convertOptions.audioFormat) {
+                        ForEach(AudioFormat.allCases) { format in
+                            Text(format.title + (format.isNative || app.ffmpegAvailable ? "" : " — needs ffmpeg")).tag(format)
+                        }
                     }
+                    if app.convertOptions.audioFormat.isLossy {
+                        Picker("Bitrate", selection: $app.convertOptions.audioBitrateKbps) {
+                            ForEach([96, 128, 160, 192, 256, 320], id: \.self) { Text("\($0) kbps").tag($0) }
+                        }
+                    } else {
+                        Caption("Lossless — nothing is thrown away, files stay larger.")
+                    }
+                    DisclosureGroup("More audio settings") {
+                        Picker("Sample rate", selection: $app.convertOptions.audioSampleRate) {
+                            Text("Keep original").tag(Double?.none)
+                            Text("44.1 kHz").tag(Double?.some(44100))
+                            Text("48 kHz").tag(Double?.some(48000))
+                        }
+                        Picker("Channels", selection: $app.convertOptions.audioChannels) {
+                            Text("Keep original").tag(Int?.none)
+                            Text("Stereo").tag(Int?.some(2))
+                            Text("Mono").tag(Int?.some(1))
+                        }
+                    }
+                }
+                Section("Originals") {
+                    Picker("When finished", selection: $app.convertOptions.trashOriginals) {
+                        Text("Keep the originals").tag(false)
+                        Text("Move originals to the Trash").tag(true)
+                    }
+                    .pickerStyle(.radioGroup)
+                    if app.convertOptions.trashOriginals {
+                        Caption("Originals go to the Trash only after their converted file is written, so you can always put them back.")
+                    }
+                }
+                if !app.ffmpegAvailable {
+                    Section { FFmpegNotice(text: "MKV, WebM, AVI, WMV, MP3, Ogg and Opus need ffmpeg — see Settings.") }
                 }
                 OutputSection(model: app.convert, suffix: $app.convertOptions.suffix)
             }
@@ -110,6 +159,9 @@ struct ConvertView: View {
         .onAppear {
             if !imageFormats.contains(where: { $0.id == app.convertOptions.imageFormatID }) {
                 app.convertOptions.imageFormatID = imageFormats.first?.id ?? "public.jpeg"
+            }
+            if !app.ffmpegAvailable, !app.convertOptions.audioFormat.isNative {
+                app.convertOptions.audioFormat = .aac
             }
         }
     }
@@ -334,58 +386,5 @@ struct MergeView: View {
                 status = error is CancellationError ? "Cancelled" : "Failed: \(error.localizedDescription)"
             }
         })
-    }
-}
-
-// MARK: - Audio
-
-struct AudioView: View {
-    @ObservedObject var app: AppState
-
-    var body: some View {
-        let format = app.audioOptions.format
-        ToolLayout(title: "Audio Converter", subtitle: "Convert audio files or pull the soundtrack out of videos.",
-                   icon: Tool.audio.icon) {
-            BatchListView(model: app.audio, hint: "Drop audio or video files here",
-                          detail: "MP3, M4A, WAV, FLAC, AIFF… and videos to extract their audio.")
-        } side: {
-            Form {
-                Section("Format") {
-                    Picker("Save as", selection: $app.audioOptions.format) {
-                        ForEach(AudioFormat.allCases) { f in
-                            Text(f.title + (f.isNative || app.ffmpegAvailable ? "" : " — needs ffmpeg")).tag(f)
-                        }
-                    }
-                    if format.isLossy {
-                        Picker("Bitrate", selection: $app.audioOptions.bitrateKbps) {
-                            ForEach([96, 128, 160, 192, 256, 320], id: \.self) { Text("\($0) kbps").tag($0) }
-                        }
-                    } else {
-                        Caption("Lossless — no quality is lost, files are larger.")
-                    }
-                }
-                Section("Advanced") {
-                    Picker("Sample rate", selection: $app.audioOptions.sampleRate) {
-                        Text("Keep original").tag(Double?.none)
-                        Text("44.1 kHz").tag(Double?.some(44100))
-                        Text("48 kHz").tag(Double?.some(48000))
-                    }
-                    Picker("Channels", selection: $app.audioOptions.channels) {
-                        Text("Keep original").tag(Int?.none)
-                        Text("Stereo").tag(Int?.some(2))
-                        Text("Mono").tag(Int?.some(1))
-                    }
-                }
-                if !format.isNative && !app.ffmpegAvailable {
-                    Section { FFmpegNotice(text: "\(format.title) needs ffmpeg — see Settings. AAC, Apple Lossless, FLAC, WAV and AIFF work without it.") }
-                }
-                OutputSection(model: app.audio, suffix: $app.audioOptions.suffix)
-            }
-            .formStyle(.grouped)
-            RunBar(model: app.audio, label: "Convert", disabled: !format.isNative && !app.ffmpegAvailable) {
-                let options = app.audioOptions, folder = app.audio.outputFolder
-                app.audio.run { url, progress in try await Jobs.audio(url, options, folder: folder, progress: progress) }
-            }
-        }
     }
 }

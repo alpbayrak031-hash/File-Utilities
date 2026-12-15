@@ -265,6 +265,47 @@ enum PDFTools {
         return scan.images
     }
 
+    // MARK: Passwords
+
+    /// Writes a copy that needs `password` to open.
+    static func protect(_ src: URL, to dst: URL, password: String, allowPrinting: Bool) throws {
+        guard let document = PDFDocument(url: src) else { throw AppError("Can't open this PDF") }
+        guard !document.isLocked else { throw AppError("This PDF is already password-protected") }
+        guard !password.isEmpty else { throw AppError("Type a password first") }
+        var options: [PDFDocumentWriteOption: Any] = [
+            .userPasswordOption: password,
+            .ownerPasswordOption: password,
+        ]
+        if !allowPrinting { options[.accessPermissionsOption] = 0 }
+        guard document.write(to: dst, withOptions: options) else { throw AppError("Couldn't write the protected PDF") }
+        // Make sure it really is locked before telling anyone it worked.
+        guard PDFDocument(url: dst)?.isLocked == true else {
+            try? FileManager.default.removeItem(at: dst)
+            throw AppError("The PDF was written without a password — nothing was changed")
+        }
+    }
+
+    /// Writes a copy that opens without a password, given the current one.
+    static func unlock(_ src: URL, to dst: URL, password: String) throws {
+        guard let document = PDFDocument(url: src) else { throw AppError("Can't open this PDF") }
+        if document.isLocked {
+            guard document.unlock(withPassword: password) else { throw AppError("That password doesn't open this PDF") }
+        }
+        // Writing the document as-is keeps its encryption, so the pages move into a fresh one.
+        let plain = PDFDocument()
+        for index in 0..<document.pageCount {
+            guard let page = document.page(at: index)?.copy() as? PDFPage else { continue }
+            plain.insert(page, at: plain.pageCount)
+        }
+        guard plain.pageCount > 0 else { throw AppError("This PDF has no pages to write") }
+        plain.documentAttributes = document.documentAttributes
+        guard plain.write(to: dst) else { throw AppError("Couldn't write the unlocked PDF") }
+        guard PDFDocument(url: dst)?.isLocked == false else {
+            try? FileManager.default.removeItem(at: dst)
+            throw AppError("Couldn't remove the password from this PDF")
+        }
+    }
+
     // MARK: Images → PDF
 
     enum PageSize: String, CaseIterable, Identifiable {

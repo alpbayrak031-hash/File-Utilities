@@ -355,7 +355,8 @@ enum VideoProcessor {
 
     static func export(asset: AVAsset, preset: String, to dst: URL, fileType: AVFileType,
                        timeRange: CMTimeRange? = nil, metadata: [AVMetadataItem]? = nil, filterForSharing: Bool = false,
-                       videoComposition: AVVideoComposition? = nil, progress: ProgressHandler?) async throws {
+                       videoComposition: AVVideoComposition? = nil, pitchAlgorithm: String? = nil,
+                       progress: ProgressHandler?) async throws {
         guard let session = AVAssetExportSession(asset: asset, presetName: preset) else {
             throw AppError("Can't export this video")
         }
@@ -369,6 +370,7 @@ enum VideoProcessor {
         if let metadata { session.metadata = metadata }
         if filterForSharing { session.metadataItemFilter = .forSharing() }
         if let videoComposition { session.videoComposition = videoComposition }
+        if let pitchAlgorithm { session.audioTimePitchAlgorithm = AVAudioTimePitchAlgorithm(rawValue: pitchAlgorithm) }
 
         let throttle = ProgressThrottle(progress)
         let poller = Task {
@@ -513,5 +515,147 @@ enum VideoProcessor {
         }
         try await export(asset: asset, preset: AVAssetExportPresetPassthrough, to: dst, fileType: fileType,
                          metadata: locationOnly ? nil : [], filterForSharing: true, progress: progress)
+    }
+}
+
+// MARK: - Speed and silence
+
+extension VideoProcessor {
+    /// Plays a clip faster or slower. Audio keeps its pitch, so voices don't turn into chipmunks.
+    static func changeSpeed(_ src: URL, to dst: URL, rate: Double, fileType: AVFileType, progress: ProgressHandler?) async throws {
+        guard rate > 0.1, rate < 10 else { throw AppError("Choose a speed between 0.1× and 10×") }
+        let asset = AVURLAsset(url: src, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let composition = AVMutableComposition()
+        let duration = try await asset.load(.duration)
+        let range = CMTimeRange(start: .zero, duration: duration)
+
+        guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first,
+              let videoSlot = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            throw AppError("No video track found")
+        }
+        try videoSlot.insertTimeRange(range, of: videoTrack, at: .zero)
+        videoSlot.preferredTransform = try await videoTrack.load(.preferredTransform)
+        if let audioTrack = try await asset.loadTracks(withMediaType: .audio).first,
+           let audioSlot = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
+            try? audioSlot.insertTimeRange(range, of: audioTrack, at: .zero)
+        }
+        let scaled = CMTime(seconds: duration.seconds / rate, preferredTimescale: 600)
+        composition.scaleTimeRange(CMTimeRange(start: .zero, duration: duration), toDuration: scaled)
+
+        try await export(asset: composition, preset: AVAssetExportPresetHighestQuality, to: dst, fileType: fileType,
+                         pitchAlgorithm: AVAudioTimePitchAlgorithm.spectral.rawValue, progress: progress)
+    }
+
+    struct SilenceSettings {
+        /// Anything quieter than this counts as silence.
+        var thresholdDB: Double = -40
+        /// Gaps shorter than this are left alone, so natural pauses survive.
+        var minimumGap: Double = 0.6
+        /// Kept either side of a cut so speech doesn't get clipped.
+        var padding: Double = 0.1
+    }
+
+    /// Finds the quiet stretches of a file's audio.
+    static func silentRanges(in src: URL, settings: SilenceSettings) async throws -> [CMTimeRange] {
+        let asset = AVURLAsset(url: src, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
+            throw AppError("This file has no sound, so there are no silences to remove")
+        }
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsNonInterleaved: false,
+            AVNumberOfChannelsKey: 1,
+            AVSampleRateKey: 16000,
+        ])
+        guard reader.canAdd(output) else { throw AppError("Can't read this file's audio") }
+        reader.add(output)
+        guard reader.startReading() else { throw reader.error ?? AppError("Can't read this file's audio") }
+
+        let rate = 16000.0
+        let window = Int(rate * 0.02)             // 20 ms
+        let limit = pow(10, settings.thresholdDB / 20)
+        var loudness: [Bool] = []                  // one flag per window
+        var pending: [Float] = []
+
+        while let sample = output.copyNextSampleBuffer() {
+            try Task.checkCancellation()
+            guard let block = CMSampleBufferGetDataBuffer(sample) else { continue }
+            var length = 0
+            var pointer: UnsafeMutablePointer<Int8>?
+            guard CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: nil,
+                                              totalLengthOut: &length, dataPointerOut: &pointer) == noErr,
+                  let pointer else { continue }
+            pointer.withMemoryRebound(to: Float.self, capacity: length / 4) { floats in
+                for i in 0..<(length / 4) { pending.append(floats[i]) }
+            }
+            while pending.count >= window {
+                let chunk = pending.prefix(window)
+                let power = chunk.reduce(0) { $0 + Double($1 * $1) } / Double(window)
+                loudness.append(sqrt(power) > limit)
+                pending.removeFirst(window)
+            }
+        }
+        if reader.status == .failed { throw reader.error ?? AppError("Couldn't read the audio") }
+
+        // Turn the per-window flags into silent ranges, ignoring gaps that are too short.
+        var ranges: [CMTimeRange] = []
+        var index = 0
+        let windowSeconds = 0.02
+        while index < loudness.count {
+            guard !loudness[index] else { index += 1; continue }
+            var end = index
+            while end < loudness.count, !loudness[end] { end += 1 }
+            let start = Double(index) * windowSeconds, stop = Double(end) * windowSeconds
+            if stop - start >= settings.minimumGap {
+                let from = start + settings.padding, to = stop - settings.padding
+                if to > from {
+                    ranges.append(CMTimeRange(start: CMTime(seconds: from, preferredTimescale: 600),
+                                              end: CMTime(seconds: to, preferredTimescale: 600)))
+                }
+            }
+            index = end
+        }
+        return ranges
+    }
+
+    /// Cuts the quiet stretches out of a video, keeping everything else in order.
+    @discardableResult
+    static func removeSilence(_ src: URL, to dst: URL, settings: SilenceSettings, fileType: AVFileType,
+                              progress: ProgressHandler?) async throws -> (removed: Double, cuts: Int) {
+        let silences = try await silentRanges(in: src, settings: settings)
+        guard !silences.isEmpty else { throw AppError("No silent gaps found — try a shorter minimum gap") }
+
+        let asset = AVURLAsset(url: src, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let duration = try await asset.load(.duration)
+        // Everything that isn't silence, in order.
+        var keep: [CMTimeRange] = []
+        var cursor = CMTime.zero
+        for silence in silences {
+            if silence.start > cursor { keep.append(CMTimeRange(start: cursor, end: silence.start)) }
+            cursor = silence.end
+        }
+        if cursor < duration { keep.append(CMTimeRange(start: cursor, end: duration)) }
+        guard !keep.isEmpty else { throw AppError("That would remove the whole file — try a lower threshold") }
+
+        let composition = AVMutableComposition()
+        guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first,
+              let videoSlot = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            throw AppError("No video track found")
+        }
+        let audioTrack = try await asset.loadTracks(withMediaType: .audio).first
+        let audioSlot = audioTrack == nil ? nil : composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+        videoSlot.preferredTransform = try await videoTrack.load(.preferredTransform)
+
+        var at = CMTime.zero
+        for range in keep {
+            try videoSlot.insertTimeRange(range, of: videoTrack, at: at)
+            if let audioTrack, let audioSlot { try? audioSlot.insertTimeRange(range, of: audioTrack, at: at) }
+            at = at + range.duration
+        }
+        try await export(asset: composition, preset: AVAssetExportPresetHighestQuality, to: dst, fileType: fileType, progress: progress)
+        return (duration.seconds - at.seconds, silences.count)
     }
 }

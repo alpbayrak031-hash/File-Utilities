@@ -34,18 +34,88 @@ struct FileUtilitiesApp: App {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.regular)
+/// Routes files that arrive from Finder — right-click Services, "Open With", or a drop on the icon.
+@MainActor
+final class Intake {
+    static weak var app: AppState?
+    /// Files that arrived before the app finished launching.
+    private static var waiting: [(Tool, [URL])] = []
+
+    static func deliver(_ urls: [URL], to tool: Tool) {
+        guard !urls.isEmpty else { return }
+        guard let app else {
+            waiting.append((tool, urls))
+            return
+        }
+        app.selection = tool
+        switch tool {
+        case .compress: app.compress.add(urls)
+        case .convert: app.convert.add(urls)
+        case .photos: app.photos.add(urls)
+        case .pdfPages: app.pdfPages.add(urls)
+        case .pdfEditor: if let first = urls.first(where: { $0.kind == .pdf }) { app.pdfEditor.open(first) }
+        default: app.compress.add(urls)
+        }
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    /// Picks a sensible tool for whatever was handed over.
+    static func deliver(_ urls: [URL]) {
+        let kinds = Set(urls.map(\.kind))
+        deliver(urls, to: kinds == [.pdf] ? .pdfEditor : .compress)
+    }
+
+    static func flush(_ app: AppState) {
+        self.app = app
+        let pending = waiting
+        waiting = []
+        for (tool, urls) in pending { deliver(urls, to: tool) }
+    }
+}
+
+/// The Services menu talks to this object; each method matches an entry in Info.plist.
+final class ServiceProvider: NSObject {
+    private func urls(from pasteboard: NSPasteboard) -> [URL] {
+        (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+    }
+
+    @objc func compressFiles(_ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString>?) {
+        let files = urls(from: pasteboard)
+        Task { @MainActor in Intake.deliver(files, to: .compress) }
+    }
+
+    @objc func convertFiles(_ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString>?) {
+        let files = urls(from: pasteboard)
+        Task { @MainActor in Intake.deliver(files, to: .convert) }
+    }
+
+    @objc func editPDF(_ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString>?) {
+        let files = urls(from: pasteboard)
+        Task { @MainActor in Intake.deliver(files, to: .pdfEditor) }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let services = ServiceProvider()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.servicesProvider = services
+        NSUpdateDynamicServices()
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    /// Files opened from Finder, dropped on the Dock icon, or passed by a Service.
+    func application(_ sender: NSApplication, open urls: [URL]) {
+        Task { @MainActor in Intake.deliver(urls) }
+    }
 }
 
 enum Tool: String, CaseIterable, Identifiable, Hashable {
-    case compress, convert, transform, trim, merge, audio, metadata
-    case pdfEditor, pdfPages, pdfConvert
+    case compress, convert, transform, photos, trim, merge, metadata
+    case pdfEditor, pdfPages, pdfConvert, pdfPassword
     case settings
 
     var id: Self { self }
@@ -55,10 +125,11 @@ enum Tool: String, CaseIterable, Identifiable, Hashable {
         case .compress: "Compress"
         case .convert: "Convert"
         case .transform: "Resize & Rotate"
+        case .photos: "Photo Tools"
         case .trim: "Trim & Clip"
         case .merge: "Merge Videos"
-        case .audio: "Audio Converter"
         case .metadata: "Metadata & Rename"
+        case .pdfPassword: "Password"
         case .pdfEditor: "PDF Editor"
         case .pdfPages: "Merge & Split"
         case .pdfConvert: "PDF Convert & OCR"
@@ -71,10 +142,11 @@ enum Tool: String, CaseIterable, Identifiable, Hashable {
         case .compress: "arrow.down.right.and.arrow.up.left"
         case .convert: "arrow.triangle.2.circlepath"
         case .transform: "crop.rotate"
+        case .photos: "wand.and.stars"
         case .trim: "timeline.selection"
         case .merge: "film.stack"
-        case .audio: "waveform"
         case .metadata: "tag"
+        case .pdfPassword: "lock.doc"
         case .pdfEditor: "pencil.and.outline"
         case .pdfPages: "doc.on.doc"
         case .pdfConvert: "doc.text.viewfinder"
@@ -82,8 +154,8 @@ enum Tool: String, CaseIterable, Identifiable, Hashable {
         }
     }
 
-    static let media: [Tool] = [.compress, .convert, .transform, .trim, .merge, .audio, .metadata]
-    static let pdf: [Tool] = [.pdfEditor, .pdfPages, .pdfConvert]
+    static let media: [Tool] = [.compress, .convert, .transform, .photos, .trim, .merge, .metadata]
+    static let pdf: [Tool] = [.pdfEditor, .pdfPages, .pdfConvert, .pdfPassword]
 }
 
 /// Holds every tool's state so switching tabs never loses work.
@@ -95,11 +167,17 @@ final class AppState: ObservableObject {
     let compress = BatchModel(accepted: [.image, .video, .pdf])
     @Published var compressOptions = CompressOptions()
 
-    let convert = BatchModel(accepted: [.image, .video])
+    let convert = BatchModel(accepted: [.image, .video, .audio])
     @Published var convertOptions = ConvertOptions()
 
     let transform = BatchModel(accepted: [.image, .video])
     @Published var transformOptions = TransformOptions()
+
+    let photos = BatchModel(accepted: [.image])
+    @Published var photoOptions = PhotoToolOptions()
+
+    let passwords = BatchModel(accepted: [.pdf])
+    @Published var passwordOptions = PasswordOptions()
 
     let trim = TrimModel()
 
@@ -121,7 +199,8 @@ final class AppState: ObservableObject {
     let ocr = BatchModel(accepted: [.pdf])
 
     init() {
-        if !ffmpegAvailable { audioOptions.format = .aac }
+        if !ffmpegAvailable { convertOptions.audioFormat = .aac }
+        Intake.flush(self)
     }
 
     func refreshFFmpeg() {
@@ -172,9 +251,10 @@ struct ContentView: View {
         case .compress: CompressView(app: app)
         case .convert: ConvertView(app: app)
         case .transform: TransformView(app: app)
+        case .photos: PhotoToolsView(app: app)
+        case .pdfPassword: PDFPasswordView(app: app)
         case .trim: TrimView(app: app, model: app.trim)
         case .merge: MergeView(app: app)
-        case .audio: AudioView(app: app)
         case .metadata: MetadataView(app: app)
         case .pdfEditor: PDFEditorView(model: app.pdfEditor)
         case .pdfPages: PDFPagesView(model: app.pdfPages)

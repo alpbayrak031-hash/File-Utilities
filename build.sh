@@ -5,22 +5,36 @@ cd "$(dirname "$0")"
 
 APP="File Utilities.app"
 
-# Build both architectures and merge them, so the app runs on Apple silicon and Intel Macs.
-# (SwiftPM's own --arch arm64 --arch x86_64 needs full Xcode; separate builds + lipo need only the CLT.)
-ARCHES=(arm64 x86_64)
-SLICES=()
-for a in $ARCHES; do
-  echo "▸ Compiling $a (release)…"
-  swift build -c release --arch $a 2>&1 | grep -E "error:|Build complete" || true
-  slice=".build/$a-apple-macosx/release/FileUtilities"
-  [[ -x "$slice" ]] || { echo "Build failed for $a"; exit 1; }
-  SLICES+=("$slice")
-done
+# One universal binary for Apple silicon and Intel.
+# SwiftPM's own multi-architecture build needs full Xcode; with only the Command Line Tools
+# each architecture is built separately and merged with lipo.
+BIN=""
+if swift build -c release --arch arm64 --arch x86_64 2>&1 | grep -qE "Build complete"; then
+  echo "▸ Compiled universal (release)"
+  BIN="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/FileUtilities"
+else
+  SLICES=()
+  for a in arm64 x86_64; do
+    echo "▸ Compiling $a (release)…"
+    swift build -c release --arch $a 2>&1 | grep -E "error:|Build complete" || true
+    slice="$(swift build -c release --arch $a --show-bin-path 2>/dev/null)/FileUtilities"
+    [[ -x "$slice" ]] || { echo "Build failed for $a (no binary at $slice)"; exit 1; }
+    cp "$slice" "$TMPDIR/FileUtilities-$a"        # the next arch overwrites the same path
+    SLICES+=("$TMPDIR/FileUtilities-$a")
+  done
+  BIN="$TMPDIR/FileUtilities-universal"
+  lipo -create "${SLICES[@]}" -output "$BIN"
+fi
+[[ -x "$BIN" ]] || { echo "Build failed"; exit 1; }
+# A binary left over from an earlier run would silently ship old code.
+if [[ -z "$(find "$BIN" -mmin -10 2>/dev/null)" ]]; then
+  echo "Warning: the binary wasn't rebuilt just now — check for build errors above"
+fi
 
 echo "▸ Assembling app bundle…"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-lipo -create "${SLICES[@]}" -output "$APP/Contents/MacOS/FileUtilities"
+cp "$BIN" "$APP/Contents/MacOS/FileUtilities"
 
 if [[ ! -f Resources/AppIcon.icns ]]; then
   echo "▸ Drawing icon…"
@@ -75,6 +89,48 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <key>NSServices</key>
+  <array>
+    <dict>
+      <key>NSMenuItem</key><dict><key>default</key><string>Compress with File Utilities</string></dict>
+      <key>NSMessage</key><string>compressFiles</string>
+      <key>NSPortName</key><string>File Utilities</string>
+      <key>NSRequiredContext</key><dict><key>NSTextContent</key><string>FilePath</string></dict>
+      <key>NSSendFileTypes</key>
+      <array>
+        <string>public.image</string><string>public.movie</string><string>com.adobe.pdf</string>
+      </array>
+    </dict>
+    <dict>
+      <key>NSMenuItem</key><dict><key>default</key><string>Convert with File Utilities</string></dict>
+      <key>NSMessage</key><string>convertFiles</string>
+      <key>NSPortName</key><string>File Utilities</string>
+      <key>NSRequiredContext</key><dict><key>NSTextContent</key><string>FilePath</string></dict>
+      <key>NSSendFileTypes</key>
+      <array>
+        <string>public.image</string><string>public.movie</string><string>public.audio</string>
+      </array>
+    </dict>
+    <dict>
+      <key>NSMenuItem</key><dict><key>default</key><string>Edit PDF with File Utilities</string></dict>
+      <key>NSMessage</key><string>editPDF</string>
+      <key>NSPortName</key><string>File Utilities</string>
+      <key>NSRequiredContext</key><dict><key>NSTextContent</key><string>FilePath</string></dict>
+      <key>NSSendFileTypes</key><array><string>com.adobe.pdf</string></array>
+    </dict>
+  </array>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Files File Utilities can work on</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.image</string><string>public.movie</string><string>public.audio</string><string>com.adobe.pdf</string>
+      </array>
+    </dict>
+  </array>
 </dict>
 </plist>
 PLIST

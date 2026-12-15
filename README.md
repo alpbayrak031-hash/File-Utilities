@@ -23,20 +23,21 @@ No accounts, no uploads, no subscriptions — everything runs on your Mac.
 | Tool | What it's for |
 |---|---|
 | **Compress** | Makes photos, videos **and PDFs** take less space while keeping the same resolution, frame rate and page size. Keeps the original if the result isn't actually smaller, and skips files it already compressed, so you can re-run it on a folder safely. |
-| **Convert** | Photos: JPEG, PNG, HEIC, AVIF, TIFF, GIF, BMP, JPEG 2000, TGA, PSD, OpenEXR. Videos: MP4, MOV, M4V, MKV, WebM, AVI, WMV, FLV, MPEG, TS, OGV, 3GP and animated GIF. When only the container changes, streams are copied with no quality loss. |
+| **Convert** | Photos, videos **and audio** in one place. Photos: JPEG, PNG, HEIC, AVIF, TIFF, GIF, BMP, JPEG 2000, TGA, PSD, OpenEXR. Videos: MP4, MOV, M4V, MKV, WebM, AVI, WMV, FLV, MPEG, TS, OGV, 3GP, animated GIF — or straight to a sound file. Audio: MP3, AAC, Apple Lossless, FLAC, WAV, AIFF, CAF, Ogg Vorbis, Opus. When only the container changes, streams are copied with no quality loss. Optionally moves the originals to the Trash once their new file is written. |
 | **Resize & Rotate** | Batch resize, crop to an aspect ratio or custom edges, rotate and flip — with a live before/after preview. |
-| **Trim & Clip** | Cut a section out of a video (lossless fast mode), extract the audio, make a GIF, or save the current frame as an image. |
+| **Photo Tools** | Remove a photo's background and save it as a transparent PNG (macOS 14+); clean up a photographed document — straighten the page, boost contrast, convert to black & white; enlarge photos 2–4× with sharpening. |
+| **Trim & Clip** | Cut a section out of a video (lossless fast mode), extract the audio, make a GIF, save a frame, change playback speed without making voices squeaky, and cut out silent gaps automatically. |
 | **Merge Videos** | Join clips into one video, in the order you arrange them. |
-| **Audio Converter** | MP3, AAC, Apple Lossless, FLAC, WAV, AIFF, CAF, Ogg Vorbis and Opus. Also pulls the audio track out of videos. |
 | **Metadata & Rename** | Remove EXIF data and GPS location without re-compressing photos, inspect what a file contains, and batch rename with patterns like `{date}-{n}` (with undo). |
 
 ### PDF
 
 | Tool | What it's for |
 |---|---|
-| **PDF Editor** | Type text anywhere, add sticky notes, rectangles, ellipses, lines, arrows and freehand pen strokes, and highlight, underline or strike through text. Move, recolor, resize, erase and undo. Save in place, save a copy, or export a flattened copy whose markup can't be edited. |
+| **PDF Editor** | **Rewrite the text that's already in the document** — click a line and type over it, matching its font, size, colour and background. Plus your own text, sticky notes, rectangles, ellipses, lines, arrows and freehand pen strokes, and highlight/underline/strikethrough on existing text. Grouped toolbar with per-tool options, a properties inspector, find-in-document, page navigation and zoom, undo/redo. Save in place, save a copy, or export a flattened copy whose markup can't be edited. |
 | **Merge & Split** | Combine PDFs and images into one document, drag pages to reorder, rotate, duplicate, delete, extract a selection or split into parts. |
 | **PDF Convert & OCR** | Images → PDF, PDF → images at any DPI, and OCR that makes scanned PDFs searchable. Text recognition runs on-device. |
+| **Password** | Lock a PDF with a password, or remove one you already know. |
 | **Compress PDF** | In the **Compress** tool: re-compresses the photos inside a PDF and scales them to 110–200 dpi, typically cutting an image-heavy PDF to a quarter of its size. Text and vector graphics stay sharp and selectable, comments and form fields stay editable, and page rotation is preserved. Skipped files say why (no photos inside, already compressed…), and a **Re-encode pages** option can force stubborn PDFs to shrink by redrawing their pages as images. |
 
 <div align="center">
@@ -44,6 +45,16 @@ No accounts, no uploads, no subscriptions — everything runs on your Mac.
 </div>
 
 ---
+
+## Right-click in Finder
+
+With the app in your **Applications** folder, Finder's right-click **Services** menu (also **Quick Actions**) gains:
+
+- **Compress with File Utilities** — photos, videos, PDFs
+- **Convert with File Utilities** — photos, videos, audio
+- **Edit PDF with File Utilities**
+
+The chosen files open in the matching tool, ready to run. New entries can take a moment to appear; log out and back in, or run `/System/Library/CoreServices/pbs -flush`, if they don't show up straight away.
 
 ## Which download do I need?
 
@@ -126,6 +137,8 @@ Built with SwiftUI, AVFoundation, Core Image, ImageIO, PDFKit and Vision. No thi
 - **macOS 13 Ventura or newer**, on Apple silicon and Intel, from one universal download.
 - **Universal binary.** Runs natively on Apple silicon and Intel. The bundled ffmpeg is Apple silicon only (Homebrew no longer publishes Intel builds of ffmpeg 9), so ffmpeg-only formats are unavailable on Intel unless you supply your own binary.
 - **WebP output isn't available.** Homebrew's ffmpeg is built without a WebP encoder, and macOS can't write WebP either. Reading WebP files works.
+- **Removing photo backgrounds needs macOS 14 or newer** — Apple's subject-detection isn't available on Ventura. Every other tool works on macOS 13.
+- **Rewriting existing PDF text** lays a matching text box over the original and hides what's underneath. The hidden words still exist in the file's text layer, so this is for correcting documents, not for redacting secrets.
 - **Files still in the Trash** are refused with a note: results would be written into the Trash next to them, where Finder hides them. Drag the file out first, or choose a folder under **Save to**.
 - **HDR videos** are converted to standard range when you crop, rotate or resize them. Plain compression keeps HDR.
 - The app is **ad-hoc signed**, not notarized, hence the quarantine step above.

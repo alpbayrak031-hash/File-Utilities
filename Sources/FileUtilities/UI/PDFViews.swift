@@ -7,24 +7,37 @@ import UniformTypeIdentifiers
 struct PDFEditorView: View {
     @ObservedObject var model: PDFEditorModel
     @State private var targeted = false
+    @State private var showFind = false
+    @FocusState private var findFocused: Bool
+
+    private let toolGroups: [[AnnotationTool]] = [
+        [.select, .editText],
+        [.text, .note],
+        [.rectangle, .ellipse, .line, .arrow, .pen],
+        [.highlight, .underline, .strikeout],
+        [.eraser],
+    ]
 
     var body: some View {
         VStack(spacing: 0) {
-            topBar
+            titleBar
             Divider()
             if model.document != nil {
                 toolBar
                 Divider()
+                if showFind { findBar; Divider() }
                 HStack(spacing: 0) {
                     PDFKitEditor(model: model)
                     if model.selected != nil {
                         Divider()
-                        AnnotationInspector(model: model).frame(width: 250)
+                        AnnotationInspector(model: model).frame(width: 260)
                     }
                 }
+                Divider()
+                statusBar
             } else {
                 DropZone(hint: "Drop a PDF here to edit it",
-                         detail: "Add text, shapes, arrows, freehand drawings, highlights and notes.",
+                         detail: "Rewrite the text that's already in it, or add your own text, shapes, arrows, drawings and notes.",
                          targeted: targeted) { model.openPanel() }
             }
         }
@@ -43,30 +56,44 @@ struct PDFEditorView: View {
         }
     }
 
-    private var topBar: some View {
+    private var titleBar: some View {
         HStack(spacing: 10) {
             Image(systemName: Tool.pdfEditor.icon)
                 .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
                 .frame(width: 28, height: 28)
                 .background(Color.accentColor.gradient, in: RoundedRectangle(cornerRadius: 7))
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 1) {
                 Text(model.document == nil ? "PDF Editor" : model.title).font(.headline).lineLimit(1)
-                if let doc = model.document {
-                    Text("\(doc.pageCount) page\(doc.pageCount == 1 ? "" : "s")\(model.isDirty ? " · Edited" : "")")
-                        .font(.caption).foregroundStyle(.secondary)
+                if model.document != nil {
+                    HStack(spacing: 6) {
+                        Text("\(model.pageCount) page\(model.pageCount == 1 ? "" : "s")")
+                        if model.isDirty { Text("Edited").foregroundStyle(.orange) }
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
                 }
             }
             Spacer()
+            if model.document != nil {
+                Button { showFind.toggle(); findFocused = showFind } label: { Image(systemName: "magnifyingglass") }
+                    .help("Find text (⌘F)")
+                    .keyboardShortcut("f")
+                Divider().frame(height: 18)
+                Button { model.pdfView?.undoManager?.undo() } label: { Image(systemName: "arrow.uturn.backward") }.help("Undo (⌘Z)")
+                Button { model.pdfView?.undoManager?.redo() } label: { Image(systemName: "arrow.uturn.forward") }.help("Redo (⇧⌘Z)")
+                Divider().frame(height: 18)
+            }
             Button { model.openPanel() } label: { Label("Open", systemImage: "folder") }
             if model.document != nil {
                 Button { model.save() } label: { Label("Save", systemImage: "square.and.arrow.down") }
                     .disabled(!model.isDirty)
+                    .buttonStyle(.borderedProminent)
                 Menu {
                     Button("Save As…") { model.saveAs() }
                     Button("Export Flattened Copy…") { model.exportFlattened() }
                     Divider()
                     Button("Show in Finder") { if let url = model.fileURL { Panels.reveal([url]) } }
-                } label: { Label("More", systemImage: "ellipsis.circle") }
+                } label: { Image(systemName: "ellipsis.circle") }
+                .menuStyle(.borderlessButton)
                 .fixedSize()
             }
         }
@@ -75,57 +102,136 @@ struct PDFEditorView: View {
     }
 
     private var toolBar: some View {
-        HStack(spacing: 14) {
-            HStack(spacing: 2) {
-                ForEach(AnnotationTool.allCases) { tool in
-                    Button { model.tool = tool } label: {
-                        Image(systemName: tool.icon)
-                            .frame(width: 30, height: 26)
-                            .background(model.tool == tool ? Color.accentColor.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 6))
-                            .foregroundStyle(model.tool == tool ? Color.accentColor : .primary)
-                            .contentShape(Rectangle())
+        VStack(spacing: 4) {
+            HStack(spacing: 10) {
+                ForEach(Array(toolGroups.enumerated()), id: \.offset) { index, group in
+                    HStack(spacing: 2) {
+                        ForEach(group) { tool in toolButton(tool) }
                     }
-                    .buttonStyle(.plain)
-                    .help(tool.title)
-                    if tool == .note || tool == .pen || tool == .strikeout { Divider().frame(height: 18) }
+                    if index < toolGroups.count - 1 { Divider().frame(height: 20) }
                 }
+                Spacer()
+                properties
             }
-            Divider().frame(height: 22)
-            ColorPicker("Color", selection: $model.strokeColor).help("Stroke / text color")
-            Toggle("Fill", isOn: $model.fillEnabled).toggleStyle(.checkbox)
-            ColorPicker("Fill", selection: $model.fillColor).labelsHidden().disabled(!model.fillEnabled)
-            if model.tool.isTextMarkup {
-                ColorPicker("Highlight", selection: $model.highlightColor)
+            HStack {
+                Text(model.tool.hint).font(.caption).foregroundStyle(.secondary)
+                Spacer()
             }
-            Menu("\(Int(model.lineWidth)) pt") {
-                ForEach([1, 2, 3, 5, 8, 12], id: \.self) { w in Button("\(w) pt") { model.lineWidth = Double(w) } }
-            }
-            .fixedSize()
-            .help("Line width")
-            Menu("\(Int(model.fontSize)) pt text") {
-                ForEach([10, 12, 14, 18, 24, 32, 48], id: \.self) { s in Button("\(s) pt") { model.fontSize = Double(s) } }
-            }
-            .fixedSize()
-            Spacer()
-            HStack(spacing: 4) {
-                Button { model.pdfView?.zoomOut(nil) } label: { Image(systemName: "minus.magnifyingglass") }
-                Button { model.pdfView?.autoScales = true } label: { Image(systemName: "arrow.up.left.and.down.right.magnifyingglass") }
-                    .help("Fit")
-                Button { model.pdfView?.zoomIn(nil) } label: { Image(systemName: "plus.magnifyingglass") }
-                Button { model.showThumbnails.toggle() } label: { Image(systemName: "sidebar.left") }.help("Page thumbnails")
-            }
-            .buttonStyle(.borderless)
         }
-        .controlSize(.small)
         .padding(.horizontal, 16)
         .padding(.vertical, 7)
         .fixedSize(horizontal: false, vertical: true)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private func toolButton(_ tool: AnnotationTool) -> some View {
+        let active = model.tool == tool
+        return Button { model.tool = tool } label: {
+            Image(systemName: tool.icon)
+                .font(.system(size: 13))
+                .frame(width: 32, height: 28)
+                .background(active ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                .foregroundStyle(active ? .white : .primary)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(tool.title)
+    }
+
+    @ViewBuilder
+    private var properties: some View {
+        HStack(spacing: 10) {
+            ColorPicker("", selection: $model.strokeColor).labelsHidden()
+                .help(model.tool == .text || model.tool == .editText ? "Text colour" : "Colour")
+            if model.tool.isTextMarkup {
+                ColorPicker("", selection: $model.highlightColor).labelsHidden().help("Highlight colour")
+            }
+            if [.rectangle, .ellipse].contains(model.tool) {
+                Toggle("Fill", isOn: $model.fillEnabled).toggleStyle(.checkbox)
+                ColorPicker("", selection: $model.fillColor).labelsHidden().disabled(!model.fillEnabled)
+            }
+            if model.tool.isDrawing {
+                Menu("\(Int(model.lineWidth)) pt") {
+                    ForEach([1, 2, 3, 5, 8, 12], id: \.self) { w in Button("\(w) pt") { model.lineWidth = Double(w) } }
+                }
+                .fixedSize().help("Line thickness")
+            }
+            if model.tool == .text || model.tool == .note {
+                Menu("\(Int(model.fontSize)) pt") {
+                    ForEach([10, 12, 14, 18, 24, 32, 48], id: \.self) { s in Button("\(s) pt") { model.fontSize = Double(s) } }
+                }
+                .fixedSize().help("Text size")
+            }
+        }
+        .controlSize(.small)
+    }
+
+    private var findBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("Find in document", text: $model.findText)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 240)
+                .focused($findFocused)
+                .onSubmit { model.stepMatch(1) }
+            if !model.findText.isEmpty {
+                Text(model.matchCount == 0 ? "No matches" : "\(model.matchIndex) of \(model.matchCount)")
+                    .font(.callout).foregroundStyle(.secondary).monospacedDigit()
+            }
+            Button { model.stepMatch(-1) } label: { Image(systemName: "chevron.left") }.disabled(model.matchCount == 0)
+            Button { model.stepMatch(1) } label: { Image(systemName: "chevron.right") }.disabled(model.matchCount == 0)
+            Spacer()
+            Button("Done") { showFind = false; model.findText = "" }
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+    }
+
+    private var statusBar: some View {
+        HStack(spacing: 12) {
+            Button { model.showThumbnails.toggle() } label: { Image(systemName: "sidebar.left") }.help("Page thumbnails")
+            Divider().frame(height: 14)
+            Button { model.goToPage(model.currentPage - 1) } label: { Image(systemName: "chevron.up") }
+                .disabled(model.currentPage <= 1)
+            Text("Page \(model.currentPage) of \(model.pageCount)").font(.callout).monospacedDigit()
+            Button { model.goToPage(model.currentPage + 1) } label: { Image(systemName: "chevron.down") }
+                .disabled(model.currentPage >= model.pageCount)
+            Spacer()
+            if let selected = model.selected {
+                Text(AnnotationInspector.name(for: selected.type) + " selected").font(.callout).foregroundStyle(.secondary)
+                Divider().frame(height: 14)
+            }
+            Button { model.zoom(1 / 1.25) } label: { Image(systemName: "minus.magnifyingglass") }
+            Text("\(model.zoomPercent)%").font(.callout).monospacedDigit().frame(width: 46)
+            Button { model.zoom(1.25) } label: { Image(systemName: "plus.magnifyingglass") }
+            Button("Fit") { model.zoomToFit() }
+        }
+        .buttonStyle(.borderless)
+        .controlSize(.small)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
         .background(Color(nsColor: .windowBackgroundColor))
     }
 }
 
 struct AnnotationInspector: View {
     @ObservedObject var model: PDFEditorModel
+
+    static func name(for type: String?) -> String {
+        switch type {
+        case "FreeText": "Text"
+        case "Square": "Rectangle"
+        case "Circle": "Ellipse"
+        case "Ink": "Drawing"
+        case "Text": "Note"
+        case "StrikeOut": "Strikethrough"
+        case .some(let t): t
+        case .none: "Item"
+        }
+    }
+
+    private let fonts = ["Helvetica", "Helvetica-Bold", "Times-Roman", "Courier", "Georgia", "Verdana"]
 
     var body: some View {
         let _ = model.revision
@@ -134,15 +240,23 @@ struct AnnotationInspector: View {
             let isNote = a.type == "Text"
             let isMarkup = ["Highlight", "Underline", "StrikeOut"].contains(a.type ?? "")
             Form {
-                Section(name(for: a.type)) {
+                Section(Self.name(for: a.type)) {
                     if isText || isNote {
-                        Text(a.contents ?? "").lineLimit(4).foregroundStyle(.secondary)
+                        Text(a.contents ?? "").lineLimit(5).font(.callout).foregroundStyle(.secondary)
                         Button("Edit Text…") { model.editSelectedText() }
+                        if isText, model.cover(of: a) != nil {
+                            Caption("This replaces text that was already in the document — the original is hidden behind it.")
+                        }
                     }
-                    ColorPicker(isText ? "Text color" : "Color", selection: Binding(
+                    ColorPicker(isText ? "Text colour" : "Colour", selection: Binding(
                         get: { Color(nsColor: (isText ? a.fontColor : a.color) ?? .black) },
                         set: { model.applyStroke($0) }))
                     if isText {
+                        Picker("Font", selection: Binding(
+                            get: { a.font?.fontName ?? "Helvetica" },
+                            set: { model.applyFontName($0) })) {
+                            ForEach(fonts, id: \.self) { Text($0).tag($0) }
+                        }
                         Stepper("Size: \(Int(a.font?.pointSize ?? 12)) pt", value: Binding(
                             get: { Double(a.font?.pointSize ?? 12) },
                             set: { model.applyFontSize($0) }), in: 6...96)
@@ -151,35 +265,27 @@ struct AnnotationInspector: View {
                         let current: NSColor? = isText ? (a.color.alphaComponent > 0 ? a.color : nil) : a.interiorColor
                         Toggle("Fill", isOn: Binding(
                             get: { current != nil },
-                            set: { model.applyFill($0 ? Color(nsColor: model.fillEnabled ? NSColor(model.fillColor) : NSColor.yellow.withAlphaComponent(0.35)) : nil) }))
+                            set: { model.applyFill($0 ? model.fillColor : nil) }))
                         if let current {
-                            ColorPicker("Fill color", selection: Binding(get: { Color(nsColor: current) }, set: { model.applyFill($0) }))
+                            ColorPicker("Fill colour", selection: Binding(get: { Color(nsColor: current) }, set: { model.applyFill($0) }))
                         }
                     }
                     if !isText && !isNote && !isMarkup {
-                        Stepper("Width: \(Int(a.border?.lineWidth ?? 1)) pt", value: Binding(
+                        Stepper("Thickness: \(Int(a.border?.lineWidth ?? 1)) pt", value: Binding(
                             get: { Double(a.border?.lineWidth ?? 1) },
                             set: { model.applyLineWidth($0) }), in: 1...24)
                     }
                 }
-                Section {
+                Section("This item") {
+                    LabeledContent("Size") {
+                        Text("\(Int(a.bounds.width)) × \(Int(a.bounds.height)) pt").foregroundStyle(.secondary).monospacedDigit()
+                    }
+                    Button("Duplicate") { model.duplicateSelected() }
                     Button("Delete", role: .destructive) { model.deleteSelected() }
-                    Caption("Drag with the Select tool to move. Press Delete to remove, ⌘Z to undo.")
+                    Caption("Drag with the Select tool to move. ⌫ deletes, ⌘Z undoes.")
                 }
             }
             .formStyle(.grouped)
-        }
-    }
-
-    private func name(for type: String?) -> String {
-        switch type {
-        case "FreeText": "Text"
-        case "Square": "Rectangle"
-        case "Circle": "Ellipse"
-        case "Ink": "Drawing"
-        case "Text": "Note"
-        case .some(let t): t
-        case .none: "Annotation"
         }
     }
 }

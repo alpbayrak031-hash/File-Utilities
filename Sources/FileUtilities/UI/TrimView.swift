@@ -23,6 +23,8 @@ final class TrimModel: ObservableObject {
     @Published var audioFormat = AudioFormat.aac
     @Published var gifFPS = 12.0
     @Published var gifWidth = 480.0
+    @Published var speed = 1.0
+    @Published var silence = VideoProcessor.SilenceSettings()
     @Published var isWorking = false
     @Published var progress = 0.0
     @Published var status = ""
@@ -74,7 +76,8 @@ final class TrimModel: ObservableObject {
                     try await work { value in Task { @MainActor in self.progress = value } }
                 }
                 lastOutput = output
-                status = "Saved \(output.lastPathComponent) (\(formatBytes(output.fileSize)))"
+                let detail = status.hasPrefix("Cut ") ? status + " · " : ""
+                status = detail + "Saved \(output.lastPathComponent) (\(formatBytes(output.fileSize)))"
             } catch is CancellationError {
                 status = "Cancelled"
             } catch {
@@ -123,6 +126,29 @@ final class TrimModel: ObservableObject {
         let range = range, fps = gifFPS, width = Int(gifWidth)
         run("Creating GIF…", output: dst) { progress in
             try await VideoProcessor.makeGIF(src, to: dst, range: range, fps: fps, maxWidth: width, progress: progress)
+        }
+    }
+
+    func exportSpeed() {
+        guard let src = url else { return }
+        let ext = ["mov", "mp4", "m4v"].contains(src.ext) ? src.ext : "mp4"
+        guard let dst = savePanel(String(format: "%.2gx", speed), ext: ext) else { return }
+        let rate = speed, fileType = VideoContainer.fileType(forExtension: dst.ext) ?? .mp4
+        run("Changing speed…", output: dst) { progress in
+            try await VideoProcessor.changeSpeed(src, to: dst, rate: rate, fileType: fileType, progress: progress)
+        }
+    }
+
+    func exportWithoutSilence() {
+        guard let src = url else { return }
+        let ext = ["mov", "mp4", "m4v"].contains(src.ext) ? src.ext : "mp4"
+        guard let dst = savePanel("tightened", ext: ext) else { return }
+        let settings = silence, fileType = VideoContainer.fileType(forExtension: dst.ext) ?? .mp4
+        run("Looking for silent gaps…", output: dst) { progress in
+            let result = try await VideoProcessor.removeSilence(src, to: dst, settings: settings, fileType: fileType, progress: progress)
+            await MainActor.run {
+                self.status = "Cut \(result.cuts) silent gap\(result.cuts == 1 ? "" : "s"), \(formatDuration(result.removed)) shorter"
+            }
         }
     }
 
@@ -203,6 +229,33 @@ struct TrimView: View {
                     }
                     Button("Create GIF…") { model.makeGIF() }
                     Caption("Keep GIFs short — they get large quickly.")
+                }
+                Section("Speed") {
+                    LabeledContent("Playback") {
+                        HStack {
+                            Slider(value: $model.speed, in: 0.25...4, step: 0.25)
+                            Text(String(format: "%.2g×", model.speed)).monospacedDigit().frame(width: 42)
+                        }
+                    }
+                    Button("Export at This Speed…") { model.exportSpeed() }
+                        .disabled(abs(model.speed - 1) < 0.01)
+                    Caption("Voices keep their normal pitch — they don't go squeaky or deep.")
+                }
+                Section("Silent gaps") {
+                    LabeledContent("Counts as silence below") {
+                        HStack {
+                            Slider(value: $model.silence.thresholdDB, in: -60...(-20), step: 5)
+                            Text("\(Int(model.silence.thresholdDB)) dB").monospacedDigit().frame(width: 54)
+                        }
+                    }
+                    LabeledContent("Only gaps longer than") {
+                        HStack {
+                            Slider(value: $model.silence.minimumGap, in: 0.2...3, step: 0.1)
+                            Text(String(format: "%.1fs", model.silence.minimumGap)).monospacedDigit().frame(width: 42)
+                        }
+                    }
+                    Button("Remove Silent Gaps…") { model.exportWithoutSilence() }
+                    Caption("Cuts out the quiet stretches and joins the rest back together — handy for long screen recordings.")
                 }
                 Section("Frame") {
                     Button("Save Current Frame…") { model.saveFrame() }

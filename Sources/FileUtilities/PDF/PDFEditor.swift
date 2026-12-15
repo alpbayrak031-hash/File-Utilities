@@ -4,12 +4,13 @@ import PDFKit
 import SwiftUI
 
 enum AnnotationTool: String, CaseIterable, Identifiable {
-    case select, text, note, rectangle, ellipse, line, arrow, pen, highlight, underline, strikeout, eraser
+    case select, editText, text, note, rectangle, ellipse, line, arrow, pen, highlight, underline, strikeout, eraser
     var id: Self { self }
 
     var title: String {
         switch self {
         case .select: "Select / Move"
+        case .editText: "Edit Existing Text"
         case .text: "Text"
         case .note: "Sticky Note"
         case .rectangle: "Rectangle"
@@ -27,6 +28,7 @@ enum AnnotationTool: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .select: "cursorarrow"
+        case .editText: "character.cursor.ibeam"
         case .text: "textformat"
         case .note: "note.text"
         case .rectangle: "rectangle"
@@ -42,6 +44,21 @@ enum AnnotationTool: String, CaseIterable, Identifiable {
     }
 
     var isTextMarkup: Bool { [.highlight, .underline, .strikeout].contains(self) }
+
+    /// A one-line hint shown under the toolbar while the tool is active.
+    var hint: String {
+        switch self {
+        case .select: "Click an item to select it, drag to move it, double-click text to edit."
+        case .editText: "Click a line of the document's own text to rewrite it."
+        case .text: "Click where the text should start."
+        case .note: "Click to drop a note."
+        case .rectangle, .ellipse: "Drag to draw. Hold ⇧ to keep it square."
+        case .line, .arrow: "Drag from start to end. Hold ⇧ for straight angles."
+        case .pen: "Draw freehand."
+        case .highlight, .underline, .strikeout: "Select text in the document to mark it."
+        case .eraser: "Click anything you've added to remove it."
+        }
+    }
     var isDrawing: Bool { [.rectangle, .ellipse, .line, .arrow, .pen].contains(self) }
 }
 
@@ -70,6 +87,8 @@ final class PDFEditorModel: ObservableObject {
     @Published var isDirty = false
     @Published var textEdit: TextEditRequest?
     @Published var errorMessage: String?
+    /// White-out boxes that sit under replacement text, so the two move and vanish together.
+    var coverForText: [ObjectIdentifier: PDFAnnotation] = [:]
     /// Bumped whenever the selected annotation or its properties change, so the inspector refreshes.
     @Published var revision = 0
     @Published private(set) var selected: PDFAnnotation?
@@ -159,6 +178,9 @@ final class PDFEditorModel: ObservableObject {
         undo?.setActionName(actionName)
     }
 
+    /// The white-out box underneath a replacement text box, if this is one.
+    func cover(of annotation: PDFAnnotation) -> PDFAnnotation? { coverForText[ObjectIdentifier(annotation)] }
+
     func remove(_ annotation: PDFAnnotation, from page: PDFPage) {
         page.removeAnnotation(annotation)
         if selected === annotation { select(nil) }
@@ -168,6 +190,9 @@ final class PDFEditorModel: ObservableObject {
     }
 
     func setBounds(_ annotation: PDFAnnotation, to bounds: CGRect, from old: CGRect) {
+        if let cover = cover(of: annotation) {
+            cover.bounds = cover.bounds.offsetBy(dx: bounds.minX - old.minX, dy: bounds.minY - old.minY)
+        }
         annotation.bounds = bounds
         if let page = annotation.page { changed(page) }
         undo?.registerUndo(withTarget: self) { $0.setBounds(annotation, to: old, from: bounds) }
@@ -260,6 +285,169 @@ final class PDFEditorModel: ObservableObject {
         changed(a.page)
     }
 
+    /// Replaces a line of the document's own text with an editable copy: the original is covered
+    /// with a box matching the paper, and a text box with the same wording is laid on top.
+    func editExistingText(at point: CGPoint, on page: PDFPage) {
+        guard let selection = page.selectionForLine(at: point),
+              let text = selection.string, !text.trimmingCharacters(in: .whitespaces).isEmpty else {
+            errorMessage = "No text there. This works on the document's own text — click directly on a line."
+            return
+        }
+        let bounds = selection.bounds(for: page)
+        guard bounds.width > 1, bounds.height > 1 else { return }
+
+        var font = NSFont.systemFont(ofSize: bounds.height * 0.8)
+        var color = NSColor.black
+        if let attributes = selection.attributedString?.attributes(at: 0, effectiveRange: nil) {
+            if let f = attributes[.font] as? NSFont { font = f }
+            if let c = attributes[.foregroundColor] as? NSColor { color = c }
+        }
+        let paper = paperColor(around: bounds, on: page)
+
+        // Cover first so it sits underneath, then the replacement text.
+        let cover = PDFAnnotation(bounds: bounds.insetBy(dx: -2, dy: -2), forType: .square, withProperties: nil)
+        cover.color = .clear
+        cover.interiorColor = paper
+        let noBorder = PDFBorder()
+        noBorder.lineWidth = 0
+        cover.border = noBorder
+
+        let replacement = PDFAnnotation(bounds: bounds.insetBy(dx: -3, dy: -3), forType: .freeText, withProperties: nil)
+        replacement.contents = text
+        replacement.font = font
+        replacement.fontColor = color
+        replacement.color = .clear
+        replacement.border = noBorder
+        replacement.alignment = .left
+
+        undo?.beginUndoGrouping()
+        add(cover, to: page, actionName: "Edit Text")
+        add(replacement, to: page, actionName: "Edit Text")
+        undo?.endUndoGrouping()
+        coverForText[ObjectIdentifier(replacement)] = cover
+        select(replacement)
+        textEdit = TextEditRequest(annotation: replacement, page: page, point: bounds.origin, isNote: false, text: text)
+    }
+
+    /// Samples the page just outside a line of text to find the colour behind it.
+    private func paperColor(around bounds: CGRect, on page: PDFPage) -> NSColor {
+        let strip = CGRect(x: bounds.minX, y: bounds.maxY + 1, width: max(bounds.width, 4), height: 3)
+        guard let image = PDFTools.render(page, dpi: 72) else { return .white }
+        let scale = CGFloat(image.width) / PDFTools.displaySize(of: page).width
+        let rect = CGRect(x: strip.minX * scale,
+                          y: (PDFTools.displaySize(of: page).height - strip.maxY) * scale,
+                          width: max(1, strip.width * scale), height: max(1, strip.height * scale))
+        guard let cropped = image.cropping(to: rect.integral) else { return .white }
+        let rep = NSBitmapImageRep(cgImage: cropped)
+        var counts: [String: (NSColor, Int)] = [:]
+        for x in stride(from: 0, to: rep.pixelsWide, by: max(1, rep.pixelsWide / 12)) {
+            for y in 0..<rep.pixelsHigh {
+                guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                let key = String(format: "%.1f-%.1f-%.1f", c.redComponent, c.greenComponent, c.blueComponent)
+                counts[key, default: (c, 0)].1 += 1
+            }
+        }
+        return counts.values.max { $0.1 < $1.1 }?.0 ?? .white
+    }
+
+    // MARK: Finding text
+
+    @Published var findText = "" {
+        didSet { if findText != oldValue { findMatches() } }
+    }
+    @Published var matchCount = 0
+    @Published var matchIndex = 0
+    private var matches: [PDFSelection] = []
+
+    func findMatches() {
+        guard let document, !findText.isEmpty else {
+            matches = []; matchCount = 0; matchIndex = 0
+            pdfView?.highlightedSelections = nil
+            pdfView?.clearSelection()
+            return
+        }
+        matches = document.findString(findText, withOptions: [.caseInsensitive])
+        matchCount = matches.count
+        matchIndex = matches.isEmpty ? 0 : 1
+        for match in matches { match.color = .systemYellow }
+        pdfView?.highlightedSelections = matches.isEmpty ? nil : matches
+        showMatch()
+    }
+
+    func stepMatch(_ delta: Int) {
+        guard !matches.isEmpty else { return }
+        matchIndex = ((matchIndex - 1 + delta) % matches.count + matches.count) % matches.count + 1
+        showMatch()
+    }
+
+    private func showMatch() {
+        guard matchIndex > 0, matchIndex <= matches.count, let view = pdfView else { return }
+        let match = matches[matchIndex - 1]
+        view.setCurrentSelection(match, animate: true)
+        view.scrollSelectionToVisible(nil)
+    }
+
+    // MARK: Pages & zoom
+
+    var pageCount: Int { document?.pageCount ?? 0 }
+    var currentPage: Int {
+        guard let view = pdfView, let page = view.currentPage, let document else { return 0 }
+        return document.index(for: page) + 1
+    }
+
+    func goToPage(_ number: Int) {
+        guard let document, let page = document.page(at: max(0, min(document.pageCount - 1, number - 1))) else { return }
+        pdfView?.go(to: page)
+        revision += 1
+    }
+
+    func zoom(_ factor: CGFloat) {
+        guard let view = pdfView else { return }
+        view.autoScales = false
+        view.scaleFactor = min(max(view.scaleFactor * factor, 0.1), 8)
+        revision += 1
+    }
+
+    func zoomToFit() {
+        pdfView?.autoScales = true
+        revision += 1
+    }
+
+    var zoomPercent: Int { Int(((pdfView?.scaleFactor ?? 1) * 100).rounded()) }
+
+    func duplicateSelected() {
+        guard let annotation = selected, let page = annotation.page,
+              let copy = copyOf(annotation) else { return }
+        copy.bounds = annotation.bounds.offsetBy(dx: 12, dy: -12)
+        add(copy, to: page, actionName: "Duplicate")
+        select(copy)
+    }
+
+    private func copyOf(_ annotation: PDFAnnotation) -> PDFAnnotation? {
+        guard let type = annotation.type else { return nil }
+        let copy = PDFAnnotation(bounds: annotation.bounds, forType: PDFAnnotationSubtype(rawValue: "/" + type), withProperties: nil)
+        copy.color = annotation.color
+        copy.interiorColor = annotation.interiorColor
+        copy.border = annotation.border
+        copy.contents = annotation.contents
+        copy.font = annotation.font
+        copy.fontColor = annotation.fontColor
+        copy.startPoint = annotation.startPoint
+        copy.endPoint = annotation.endPoint
+        copy.startLineStyle = annotation.startLineStyle
+        copy.endLineStyle = annotation.endLineStyle
+        copy.quadrilateralPoints = annotation.quadrilateralPoints
+        if let paths = annotation.paths { for path in paths { copy.add(path) } }
+        return copy
+    }
+
+    func applyFontName(_ name: String) {
+        guard let a = selected, a.type == "FreeText" else { return }
+        a.font = NSFont(name: name, size: a.font?.pointSize ?? CGFloat(fontSize)) ?? a.font
+        fit(a)
+        changed(a.page)
+    }
+
     func editSelectedText() {
         guard let a = selected, let page = a.page, a.type == "FreeText" || a.type == "Text" else { return }
         textEdit = TextEditRequest(annotation: a, page: page, point: a.bounds.origin, isNote: a.type == "Text", text: a.contents ?? "")
@@ -348,6 +536,14 @@ final class AnnotatingPDFView: PDFView {
             super.mouseDown(with: event)
         case .eraser:
             if let annotation = hitAnnotation(page, point) { model.remove(annotation, from: page) }
+        case .editText:
+            // An earlier replacement is edited again rather than stacked on top of itself.
+            if let annotation = hitAnnotation(page, point), annotation.type == "FreeText" {
+                model.select(annotation)
+                model.editSelectedText()
+            } else {
+                model.editExistingText(at: point, on: page)
+            }
         case .text, .note:
             if let annotation = hitAnnotation(page, point), annotation.type == "FreeText" || annotation.type == "Text" {
                 model.select(annotation)
@@ -423,7 +619,7 @@ final class AnnotatingPDFView: PDFView {
         super.resetCursorRects()
         guard let tool = model?.tool else { return }
         if tool.isDrawing { addCursorRect(bounds, cursor: .crosshair) }
-        if tool == .text { addCursorRect(bounds, cursor: .iBeam) }
+        if tool == .text || tool == .editText { addCursorRect(bounds, cursor: .iBeam) }
         if tool == .note || tool == .eraser { addCursorRect(bounds, cursor: .pointingHand) }
     }
 
